@@ -26,6 +26,13 @@ canvas:focus-visible{outline:2px solid #96c7ca;outline-offset:-2px}
 <script>
 'use strict';
 window.godotPortErrors=[];
+const progressKey='ArrowSpaceShift.Godot.Progress.v1';
+window.arrowGodotReadProgress=()=>{
+  try{return localStorage.getItem(progressKey);}catch{return null;}
+};
+window.arrowGodotWriteProgress=text=>{
+  try{localStorage.setItem(progressKey,text);return true;}catch{return false;}
+};
 const tutorialStatus=document.getElementById('tutorial-status');
 window.arrowGodotAnnouncePrompt=text=>{tutorialStatus.textContent=text;};
 const overlay=document.getElementById('loading'),status=document.getElementById('load-status'),progress=document.getElementById('progress');

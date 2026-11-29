@@ -70,9 +70,48 @@ static func _at(segment: Dictionary, time: float) -> Dictionary:
 	return {"x": segment["from"].x + (segment.to.x - segment["from"].x) * u,
 		"y": segment["from"].y + (segment.to.y - segment["from"].y) * u}
 
-static func _image(point: Dictionary, ix: int, iy: int, bounds: Dictionary) -> Dictionary:
-	return {"x": point.x + ix * (bounds.right - bounds.left),
+static func _image(point: Dictionary, ix: int, iy: int, bounds: Dictionary, projective: bool = false) -> Dictionary:
+	return {"x": (bounds.left + bounds.right - point.x if projective and iy != 0 else point.x) + ix * (bounds.right - bounds.left),
 		"y": (bounds.bottom + bounds.top - point.y if ix != 0 else point.y) + iy * (bounds.top - bounds.bottom)}
+
+static func chart_distance_squared(origin: Dictionary, target: Dictionary, projective: bool, maximum: float = INF, bounds: Dictionary = KLEIN_BOUNDS) -> float:
+	var dx: float = target.x - origin.x
+	var dy: float = target.y - origin.y
+	var nearest: float = dx * dx + dy * dy
+	# Images beyond the queried edges cannot be in range.
+	var search: float = minf(maximum, sqrt(nearest))
+	var first_x: int = -1 if origin.x - bounds.left <= search else 0
+	var last_x: int = 1 if bounds.right - origin.x <= search else 0
+	var first_y: int = -1 if origin.y - bounds.bottom <= search else 0
+	var last_y: int = 1 if bounds.top - origin.y <= search else 0
+	if first_x == 0 and last_x == 0 and first_y == 0 and last_y == 0:
+		return nearest
+	# A corner image composes a side join with an end join.
+	for ix in range(first_x, last_x + 1):
+		for iy in range(first_y, last_y + 1):
+			if ix == 0 and iy == 0:
+				continue
+			var image: Dictionary = _image(target, ix, iy, bounds, projective)
+			dx = image.x - origin.x
+			dy = image.y - origin.y
+			nearest = minf(nearest, dx * dx + dy * dy)
+	return nearest
+
+static func nearest_mirrored_end(origin: Dictionary, target: Dictionary, bounds: Dictionary = KLEIN_BOUNDS) -> Dictionary:
+	var difference: float = target.y - origin.y
+	if absf(difference) <= (bounds.top - bounds.bottom) * 0.5:
+		return {}
+	var image: Dictionary = _image(target, 0, -1 if difference > 0.0 else 1, bounds, true)
+	var dx: float = image.x - origin.x
+	var dy: float = image.y - origin.y
+	var square: float = dx * dx + dy * dy
+	var direct_x: float = target.x - origin.x
+	if square >= direct_x * direct_x + difference * difference:
+		return {}
+	return image if square == chart_distance_squared(origin, target, true, INF, bounds) else {}
+
+static func surface_paths_time(first: Array, second: Array, radius: float, projective: bool, half_width: float = 0.0) -> float:
+	return _first_contact(first, second, radius, KLEIN_BOUNDS, projective, half_width)
 
 static func paths_hit(first: Array, second: Array, radius: float, bounds: Variant = null) -> bool:
 	if bounds != null:
@@ -385,7 +424,7 @@ static func trace_projective_surface(point: Dictionary, dx: float, dy: float, bo
 		else:
 			var edge: String = "top" if dy >= 0.0 else "bottom"
 			y = bottom if edge == "top" else top
-			x = -x
+			x = left + right - x
 			dx = -dx
 			projective_crossings += 1
 			crossings.append({"edge": edge, "rule": "projective", "x": x, "y": y, "time": t0})

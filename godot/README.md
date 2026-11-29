@@ -9,7 +9,7 @@ The renderer uses Compatibility mode.
 
 Use Left Arrow, Home, or number pad 4 to move left.
 Use Right Arrow, End, or number pad 6 to move right.
-Use the left and right Shift keys to fold space on their respective sides.
+Use Left Shift to fold space. Use Right Shift to remove the latest fold.
 The Web build prevents the flight keys from scrolling the page while the game has focus.
 
 ## Flight results
@@ -25,8 +25,11 @@ Practice, imported checkpoints, and partial Act III replays show a score without
 ## Export and test
 
 Install the Godot 4.7.2 export templates before export.
-For Web export, select the matching templates for single-thread operation in the Web preset.
+For Web export, select the matching single-thread templates in the Web preset.
+The preset looks for `web_nothreads_debug.zip` and `web_nothreads_release.zip` in `.local/godot-tools/templates/`.
 The preset uses relative output paths.
+For the recorded exports, use the target version and callback rate in the build record.
+Both targets use a 120 Hz simulation.
 
 Run the commands below from the repository root after asset import.
 The leaderboard test writes save data. Run it with a disposable application data directory.
@@ -45,3 +48,4 @@ godot --headless --path godot --script res://tests/projectile_journey_032.gd -- 
 See the [build record](BUILD-RECORD.json) for the package hashes and automated test counts.
 See the [game credits](../NOTICE.txt), [Godot license](../GODOT-LICENSE.txt), and [third-party notices](../THIRD_PARTY_NOTICES.txt).
 OpenAI Codex assisted with the leaderboard, combat feedback, and verification code.
+The `pattern-convergence.wav` cue in this build uses Python and NumPy synthesis.

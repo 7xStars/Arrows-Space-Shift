@@ -3,7 +3,7 @@ config_version=5
 [application]
 config/name="Arrow Space Shift"
 config/description="Recover the repair parts through folded space."
-config/version="0.26.1-godot-route-pressure.1-60-leaderboard.2"
+config/version="0.26.1-godot-route-pressure.1-ui.10"
 config/icon="res://assets/branding/mark.svg"
 run/main_scene="res://scenes/main.tscn"
 config/use_custom_user_dir=true
@@ -22,6 +22,7 @@ window/size/window_height_override=900
 window/size/min_width=640
 window/size/min_height=450
 window/stretch/mode="disabled"
+window/dpi/allow_hidpi.web=false
 
 [rendering]
 renderer/rendering_method="gl_compatibility"
@@ -31,7 +32,7 @@ textures/canvas_textures/default_texture_filter=0
 environment/defaults/default_clear_color=Color(0, 0, 0, 1)
 
 [physics]
-common/physics_ticks_per_second=60
+common/physics_ticks_per_second=120
 
 [audio]
 driver/enable_input=false

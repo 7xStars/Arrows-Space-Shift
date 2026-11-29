@@ -8,13 +8,20 @@ const Campaign = preload("res://scripts/campaign.gd")
 const DialogInput = preload("res://scripts/dialog_input.gd")
 const OperationsGuide = preload("res://scripts/upgrades.gd")
 const FoldExample = preload("res://scripts/fold_example.gd")
-const STEP: float = 1.0 / 60.0
-var _probe_step: float = STEP
 const Leaderboard = preload("res://scripts/leaderboard.gd")
 const FlightResult = preload("res://scripts/flight_result.gd")
+const RouteLessonCue = preload("res://scripts/route_lesson_cue.gd")
+const STEP: float = 1.0 / 120.0
 const FLIGHT_OBJECTIVE := "DAMAGED WARP DRIVE · FIND THE REPAIR PARTS"
 const PARTS_SAVED := "THREE DRIVE PARTS SAVED"
 const FLIGHT_CONTROLS := "Left / Right steer · Space fires · Left Shift folds · Right Shift unfolds"
+const FLIGHT_HELP := "Left / Right steer · Space fire · L.Shift fold · R.Shift unfold · P pause"
+const ACT_NAMES := {1: "I", 2: "II", 3: "III"}
+const PART_NAMES := {
+	"klein-relay": "Klein Relay",
+	"projective-module": "Projective Module",
+	"curvature-seed": "Curvature Seed",
+}
 const FIRST_CONTACT_FOLD_HINT := "Use Left Shift to make a fold in front of your ship. Your shots and enemy shots move faster in a fold."
 const STEERING_CONTROLS := "Use Left Arrow, Home, or number pad 4 to move left. Use Right Arrow, End, or number pad 6 to move right."
 const FLIGHT_PRESS_KEYS := {
@@ -23,6 +30,12 @@ const FLIGHT_PRESS_KEYS := {
 	"firePressed": [KEY_SPACE],
 }
 const VERTICAL_FLIGHT_KEYS := [KEY_UP, KEY_PAGEUP, KEY_KP_8, KEY_DOWN, KEY_PAGEDOWN, KEY_KP_2]
+const EVENT_HISTORY_SECONDS := 2.0
+const EVENT_HISTORY_TRIM_COUNT := 256
+# Route lesson lines (HTML reference parity): the goal shows first, then each line shows for a limited time.
+const ROUTE_LESSON_DELAY := 4.0
+const ROUTE_LESSON_SECONDS := 6.0
+const ROUTE_LESSON_MIN_SECONDS := 4.0
 
 var simulation: Object
 var store: GDScript
@@ -43,11 +56,21 @@ var qa_callback: Variant
 var event_cursor: int = 0
 var modal: Window
 var modal_kind: String = ""
+var title_row: GridContainer
 var status: Label
 var readings: Label
 var information: Label
 var notice: Label
+var lesson_notice: Control
+var lesson_notice_text: String = ""
+var lesson_cue_mode := RouteLessonCue.Mode.CURRENT
+var route_lesson_key: String = ""
+var route_lesson_index: int = -1
+var route_lesson_seen: float = 0.0
+var route_lesson_clock: float = -1.0
 var controls: Label
+var footer: GridContainer
+var flight_actions: HBoxContainer
 var progress: ProgressBar
 var primary: Button
 var new_run: Button
@@ -89,11 +112,14 @@ func _ready() -> void:
 	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
 		bridge = Engine.get_singleton("JavaScriptBridge")
 		var local_host: bool = bool(bridge.eval("['127.0.0.1','localhost'].includes(location.hostname)", true))
-		if local_host and bool(bridge.eval("new URLSearchParams(location.search).get('physicsProbe') === '60'", true)):
-			Engine.physics_ticks_per_second = 60
-			_probe_step = 1.0 / 60.0
 		qa = local_host and (qa or bool(bridge.eval("new URLSearchParams(location.search).get('qa') === '1'", true)))
 		steering_probe_enabled = local_host and bool(bridge.eval("new URLSearchParams(location.search).get('timingProbe') === '1'", true))
+		if local_host:
+			lesson_cue_mode = RouteLessonCue.mode_from(str(bridge.eval("new URLSearchParams(location.search).get('lessonCue') || ''", true)))
+	else:
+		for argument in OS.get_cmdline_user_args():
+			if argument.begins_with("--lesson-cue="):
+				lesson_cue_mode = RouteLessonCue.mode_from(argument.trim_prefix("--lesson-cue="))
 	simulation = load("res://scripts/flight_simulation.gd").new()
 	store = load("res://scripts/save_store.gd")
 	var saved: Dictionary = {} if qa else store.load_game()
@@ -125,6 +151,7 @@ func _ready() -> void:
 func _close_after_audio() -> void:
 	set_process(false)
 	set_physics_process(false)
+	set_process_input(false)
 	set_process_unhandled_key_input(false)
 	audio.stop()
 	# Give the audio server time to release the stopped streams.
@@ -161,6 +188,13 @@ func _build_theme() -> void:
 	theme.set_color("font_hover_color", "Button", Color("fff3d4"))
 	theme.set_color("font_pressed_color", "Button", Color("fff3d4"))
 	theme.set_stylebox("panel", "PanelContainer", _panel_style())
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color("24353d")
+	track.set_corner_radius_all(2)
+	theme.set_stylebox("background", "ProgressBar", track)
+	var fill: StyleBoxFlat = track.duplicate()
+	fill.bg_color = Color("96c7ca")
+	theme.set_stylebox("fill", "ProgressBar", fill)
 
 func _panel_style() -> StyleBoxFlat:
 	var panel := StyleBoxFlat.new()
@@ -190,7 +224,9 @@ func _build_ui() -> void:
 	root_box = VBoxContainer.new()
 	root_box.add_theme_constant_override("separation", 7)
 	margin.add_child(root_box)
-	var title_row := HBoxContainer.new()
+	title_row = GridContainer.new()
+	title_row.columns = 2
+	title_row.add_theme_constant_override("v_separation", 2)
 	root_box.add_child(title_row)
 	status = _label("Arrow Space Shift", 17)
 	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -269,21 +305,31 @@ func _build_ui() -> void:
 	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root_box.add_child(notice)
-	var bottom := HFlowContainer.new()
-	bottom.add_theme_constant_override("h_separation", 7)
-	bottom.add_theme_constant_override("v_separation", 4)
-	root_box.add_child(bottom)
-	controls = _label("Left / Right steer · Space fire · L.Shift fold · R.Shift unfold · P pause", 12)
+	lesson_notice = Control.new()
+	lesson_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	notice.add_child(lesson_notice)
+	lesson_notice.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	lesson_notice.draw.connect(_draw_lesson_notice)
+	lesson_notice.hide()
+	footer = GridContainer.new()
+	footer.columns = 2
+	footer.add_theme_constant_override("h_separation", 7)
+	footer.add_theme_constant_override("v_separation", 4)
+	root_box.add_child(footer)
+	controls = _label(FLIGHT_HELP, 12)
 	controls.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	controls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom.add_child(controls)
+	footer.add_child(controls)
+	flight_actions = HBoxContainer.new()
+	flight_actions.add_theme_constant_override("separation", 7)
+	footer.add_child(flight_actions)
 	skip_guidance_button = _button("Skip guidance", _skip_guidance)
 	skip_guidance_button.hide()
-	bottom.add_child(skip_guidance_button)
+	flight_actions.add_child(skip_guidance_button)
 	capture_button = _button("C · Capture", func(): pressed.capture = true)
 	release_button = _button("E · Release", func(): pressed.release = true)
-	bottom.add_child(capture_button)
-	bottom.add_child(release_button)
+	flight_actions.add_child(capture_button)
+	flight_actions.add_child(release_button)
 
 func _build_tutorial_prompt() -> void:
 	tutorial_prompt_center = CenterContainer.new()
@@ -348,44 +394,62 @@ func show_splash() -> void:
 	add_child(splash)
 	splash.finished.connect(func(): splash = null; _update_ui())
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not event is InputEventKey:
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey or is_instance_valid(splash) or is_instance_valid(modal):
+		return
+	if state.get("phase", "") != "running":
 		return
 	var key: int = event.physical_keycode if event.physical_keycode else event.keycode
-	if is_instance_valid(splash):
-		if event.pressed and key in [KEY_ENTER, KEY_SPACE, KEY_ESCAPE]:
-			splash.finish()
-			get_viewport().set_input_as_handled()
-		return
-	if is_instance_valid(modal):
-		return
-	if state.get("phase", "") == "running" and key in VERTICAL_FLIGHT_KEYS:
-		get_viewport().set_input_as_handled()
-		return
 	var action := _flight_press_action(key)
-	if not action.is_empty() or key in [KEY_C, KEY_E]:
-		get_viewport().set_input_as_handled()
-		if not event.echo:
-			if event.pressed and not action.is_empty() and not _flight_action_held(action):
-				pressed[action] = true
-				if steering_probe.get("armed", false) and not steering_probe.has("receivedUs") and action in ["leftPressed", "rightPressed"]:
-					steering_probe.receivedUs = Time.get_ticks_usec()
-					steering_probe.direction = -1 if action == "leftPressed" else 1
-					steering_probe.startX = float(state.x)
-			held[key] = event.pressed
+	var holds_action: bool = not action.is_empty() or key in [KEY_C, KEY_E]
+	if not holds_action and key not in VERTICAL_FLIGHT_KEYS and key not in [KEY_SHIFT, KEY_P, KEY_ESCAPE]:
 		return
-	if not event.pressed or event.echo:
+	get_viewport().set_input_as_handled()
+	if event.echo:
 		return
-	if key in [KEY_P, KEY_ESCAPE]:
-		_toggle_pause()
-		get_viewport().set_input_as_handled()
+	if not event.pressed:
+		held.erase(key)
+		return
+	if event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		return
+	if holds_action:
+		if key == KEY_C:
+			pressed.capture = true
+		elif key == KEY_E:
+			pressed.release = true
+		if not action.is_empty() and not _flight_action_held(action):
+			pressed[action] = true
+			if steering_probe.get("armed", false) and not steering_probe.has("receivedUs") and action in ["leftPressed", "rightPressed"]:
+				steering_probe.receivedUs = Time.get_ticks_usec()
+				steering_probe.direction = -1 if action == "leftPressed" else 1
+				steering_probe.startX = float(state.x)
+		held[key] = true
 	elif key == KEY_SHIFT:
 		match event.location:
 			KEY_LOCATION_LEFT: pressed.fold = true
 			KEY_LOCATION_RIGHT: pressed.unfold = true
-			_: return
+	elif key in [KEY_P, KEY_ESCAPE]:
+		_toggle_pause()
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	var key: int = event.physical_keycode if event.physical_keycode else event.keycode
+	if is_instance_valid(splash):
+		if key in [KEY_ENTER, KEY_SPACE, KEY_ESCAPE]:
+			splash.finish()
+			get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(modal) or event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		return
+	if key in [KEY_P, KEY_ESCAPE]:
+		_toggle_pause()
 		get_viewport().set_input_as_handled()
 	elif key == KEY_ENTER and overlay.visible:
+		# A focused button already acts on Enter. Do not add the card action to the same key press.
+		var focused: Control = get_viewport().gui_get_focus_owner()
+		if focused is BaseButton and focused.is_visible_in_tree() and not (focused as BaseButton).disabled:
+			return
 		_primary_action()
 		get_viewport().set_input_as_handled()
 
@@ -406,26 +470,28 @@ func _physics_process(delta: float) -> void:
 		return
 	if state.get("phase", "") == "running":
 		accumulator = minf(accumulator + delta, 0.25)
-		while accumulator >= _probe_step:
+		while accumulator >= STEP:
 			flight_view.acknowledge_visible()
 			var input: Dictionary = {
 				"horizontal": int(_flight_action_held("rightPressed")) - int(_flight_action_held("leftPressed")),
 				"fire": _flight_action_held("firePressed"),
 				"capture": held.get(KEY_C, false) or pressed.get("capture", false),
 				"release": held.get(KEY_E, false) or pressed.get("release", false),
+				"capturePressed": pressed.get("capture", false),
+				"releasePressed": pressed.get("release", false),
 				"fold": pressed.get("fold", false),
 				"unfold": pressed.get("unfold", false),
 				"leftPressed": pressed.get("leftPressed", false),
 				"rightPressed": pressed.get("rightPressed", false),
 				"firePressed": pressed.get("firePressed", false),
 			}
-			simulation.tick(state, input, _probe_step)
+			simulation.tick(state, input, STEP)
 			if steering_probe.has("receivedUs") and not steering_probe.has("acceptedUs") and int(input.horizontal) == int(steering_probe.direction) and not is_equal_approx(float(state.x), float(steering_probe.startX)):
 				steering_probe.acceptedUs = Time.get_ticks_usec()
 				steering_probe.acceptedX = float(state.x)
 				flight_view.steering_draw_probe = _steering_drawn
 			pressed.clear()
-			accumulator -= _probe_step
+			accumulator -= STEP
 	else:
 		accumulator = 0.0
 	if state.get("phase", "") == "cleared" and not bool(state.get("practice", false)):
@@ -453,8 +519,24 @@ func _process(delta: float) -> void:
 	hud_clock += delta
 	if hud_clock >= 0.1:
 		hud_clock = 0.0
+		if not qa:
+			_trim_flight_events()
 		_update_ui()
 		_publish_diagnostic()
+
+func _trim_flight_events() -> void:
+	var events: Array = state.events
+	if events.size() < EVENT_HISTORY_TRIM_COUNT:
+		return
+	var read_count: int = mini(audio.event_cursor, flight_view.event_cursor)
+	var cutoff: float = float(state.time) - EVENT_HISTORY_SECONDS
+	var count := 0
+	while count < read_count and float(events[count].time) < cutoff:
+		count += 1
+	if count > 0:
+		events.assign(events.slice(count))
+		audio.event_cursor -= count
+		flight_view.event_cursor -= count
 
 func _resize() -> void:
 	if not is_instance_valid(flight_view) or not is_instance_valid(overlay):
@@ -472,7 +554,7 @@ func _resize() -> void:
 	overlay_body.add_theme_font_size_override("font_size", 14 if compact else 16)
 	overlay_box.add_theme_constant_override("separation", 9 if compact or flight_view.size.y < 400 else 15)
 	eyebrow.visible = flight_view.size.y >= 360
-	overlay_note.visible = flight_view.size.y >= 400 and not flight_result.visible
+	overlay_note.visible = flight_view.size.y >= 400 and not flight_result.visible and state.get("phase", "") != "won"
 	var panel: StyleBoxFlat = _panel_style()
 	if compact or flight_view.size.y < 400:
 		panel.content_margin_top = 14
@@ -482,9 +564,17 @@ func _resize() -> void:
 	overlay.add_theme_stylebox_override("panel", panel)
 	readings.add_theme_font_size_override("font_size", 12 if compact else 15)
 	status.add_theme_font_size_override("font_size", 14 if compact else 17)
+	_layout_readings_and_actions()
 	if is_instance_valid(modal):
 		modal.size = Vector2i(int(minf(690, maxf(250, size.x - 32))), int(minf(650, maxf(240, size.y - 48))))
 		modal.position = Vector2i((size - Vector2(modal.size)) * 0.5)
+
+func _layout_readings_and_actions() -> void:
+	var narrow := size.x < 480.0
+	title_row.columns = 1 if narrow else 2
+	readings.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if narrow else HORIZONTAL_ALIGNMENT_RIGHT
+	var stack_actions: bool = narrow and capture_button.visible
+	footer.columns = 1 if stack_actions or not flight_actions.visible else 2
 
 func _update_ui() -> void:
 	if not is_instance_valid(status) or state.is_empty():
@@ -496,10 +586,11 @@ func _update_ui() -> void:
 	var campaign: Dictionary = state.get("campaign", {})
 	var index: int = int(campaign.get("index", -1))
 	var phase: String = str(state.get("phase", "ready"))
-	var result_screen: bool = phase == "lost" or (phase == "won" and index == 26 and bool(state.get("fleetProfile", {}).get("curvatureSeed", false)))
+	var result_screen: bool = phase in ["lost", "won"]
 	var guided: bool = index == -1 and bool(campaign.get("training", {}).get("guided", true))
 	state.view = {"width": flight_view.size.x, "height": flight_view.size.y, "topInset": 18.0, "bottomInset": 18.0}
-	status.text = "Act I · First contact" if index == -1 else ("Act %s · " % str(chapter.get("act", 1))) + str(chapter.get("name", "Flight"))
+	var act: int = int(chapter.get("act", 1))
+	status.text = "Act I · First Contact" if index == -1 else "Act %s · %s" % [ACT_NAMES.get(act, act), chapter.get("name", "Flight")]
 	readings.text = "HULL %s/5   TIME %.2f s   SCORE %s" % [str(state.get("hull", 5)), float(state.get("time", 0)), str(state.get("score", 0))]
 	var fields: Array = state.get("fields", [])
 	var debt: float = 0.0
@@ -521,9 +612,13 @@ func _update_ui() -> void:
 		information.text += " · Echoes %d/%d" % [int(state.projective.get("echoes", 0)), int(state.projective.get("capacity", 6))]
 		if phase == "running":
 			information.text += _recent_echo_action()
-	progress.max_value = float(chapter.get("routeLength", 1.0))
-	progress.value = clampf(float(state.get("cameraZ", 0.0)), 0.0, progress.max_value)
-	progress.visible = chapter.get("kind", "") == "level" and not result_screen
+	var departure: Variant = campaign.get("exit")
+	var extracting: bool = not result_screen and campaign.get("bossPhase", "") == "exit" and departure is Dictionary
+	progress.accessibility_name = "Extraction progress" if extracting else "Route progress"
+	progress.max_value = float(departure.total) if extracting else float(chapter.get("routeLength", 1.0))
+	var distance: float = progress.max_value - float(departure.remaining) if extracting else float(state.get("cameraZ", 0.0))
+	progress.value = clampf(distance, 0.0, progress.max_value)
+	progress.visible = extracting or (chapter.get("kind", "") == "level" and not result_screen)
 	information.visible = not result_screen
 	notice.visible = not result_screen
 	controls.visible = not result_screen
@@ -534,9 +629,9 @@ func _update_ui() -> void:
 	capture_button.visible = state.get("projective") is Dictionary and not result_screen
 	release_button.visible = capture_button.visible
 	skip_guidance_button.visible = guided and phase in ["ready", "running"] and not is_instance_valid(splash) and not is_instance_valid(modal)
-	controls.text = "Left / Right steer · Space fire · L.Shift fold · R.Shift unfold · P pause" + (" · C capture · E release" if capture_button.visible else "")
-	if guided:
-		controls.text = "Left / Right steer · P pause"
+	flight_actions.visible = capture_button.visible or skip_guidance_button.visible
+	controls.text = "Left / Right steer · P pause" if guided else FLIGHT_HELP
+	_layout_readings_and_actions()
 	var guidance_running: bool = guided and phase == "running"
 	var notice_size: int = (14 if size.x < 400.0 else 16) if guidance_running else 13
 	if notice.get_theme_font_size("font_size") != notice_size:
@@ -545,7 +640,7 @@ func _update_ui() -> void:
 	notice.custom_minimum_size.y = notice_line_height * 2.0 + notice.get_theme_constant("line_spacing") if guidance_running else 0.0
 	last_tutorial_hold_prompt = Campaign.tutorial_hold_prompt(state) if guidance_running else ""
 	_update_tutorial_prompt(last_tutorial_hold_prompt, campaign.get("training", {}))
-	notice.text = "" if tutorial_prompt.visible else _current_notice()
+	_update_notice()
 	overlay.visible = phase in ["ready", "paused", "cleared", "won", "lost"] and not is_instance_valid(modal) and not qa_clip_active
 	var profile: Dictionary = state.get("fleetProfile", {})
 	var practice: bool = bool(state.get("practice", false))
@@ -564,6 +659,10 @@ func _update_ui() -> void:
 		overlay_body.text = "Recover three drive parts. Select Begin flight. Then hold Space to fire." if index == -1 else "Resume %s. Your saved section and recovered parts remain available." % str(chapter.get("name", "flight"))
 		if index >= 18 and has_all_parts and not practice:
 			overlay_body.text = "Resume %s. You keep your saved parts and records." % str(chapter.get("name", "flight"))
+		if index >= 0:
+			var resume_brief: String = _section_brief(chapter, false)
+			if not resume_brief.is_empty():
+				overlay_body.text += "\n" + resume_brief
 		primary.text = "Begin flight" if index == -1 else "Resume saved section"
 		if index == -1:
 			if guided:
@@ -571,9 +670,15 @@ func _update_ui() -> void:
 				overlay_note.text = STEERING_CONTROLS
 			else:
 				overlay_note.text = "Left Shift folds space. Right Shift unfolds it. Open Guide to compare what happens to both shots."
+			if has_all_parts and not practice:
+				eyebrow.text = PARTS_SAVED
+				overlay_body.text = "All three drive parts are recovered. Select Begin flight to fly again from First Contact."
 	elif phase == "paused":
 		overlay_title.text = "Flight paused"
 		overlay_body.text = "Your flight is held. Open Equipment, Guide, or Options when useful."
+		var pause_brief: String = _section_brief(chapter, true) if index >= 0 else ""
+		if not pause_brief.is_empty():
+			overlay_body.text = pause_brief
 		primary.text = "Resume flight"
 	elif phase == "lost":
 		overlay_title.text = "Hull lost"
@@ -586,14 +691,21 @@ func _update_ui() -> void:
 		primary.text = "Retry practice" if state.get("practice", false) else "Continue flight"
 	elif phase == "won":
 		var complete: bool = index == 26 and bool(profile.get("curvatureSeed", false))
-		var next_act: String = "Klein Relay saved. The Relay lets your ship cross joined edges in Act II." if index == 8 else "Projective Module saved. Use C to capture shots and E to release echoes in Act III."
-		overlay_title.text = "Practice complete" if practice else "Act III complete" if complete else "Part extracted"
-		overlay_body.text = "This practice does not bank a permanent part. Use Practice to return to your campaign." if practice else "The Curvature Seed is banked. Your recovered parts and records remain saved. Thank you for playing Arrow Space Shift." if complete else next_act
-		primary.text = "Retry practice" if practice else "Replay Act III" if complete else "Continue to Act %d" % (3 if index == 17 else 2)
-		if complete and not practice:
-			if has_all_parts:
-				overlay_body.text = "The Curvature Seed is saved. The Relay lets you cross joined edges. The Module turns hostile shots into echoes."
-			overlay_note.text = "Acts I–III · Recovered parts are saved"
+		if practice:
+			overlay_title.text = "Practice complete"
+			overlay_body.text = "Campaign parts stay the same. Open Practice to return to the campaign."
+			primary.text = "Retry practice"
+		else:
+			overlay_title.text = "Act %s complete" % ACT_NAMES.get(act, act)
+			overlay_body.text = "%s saved." % _current_part_name(campaign)
+			primary.text = "Replay Act III" if complete else "Continue to Act %s" % ACT_NAMES.get(act + 1, act + 1)
+			eyebrow.text = "EXTRACTION COMPLETE"
+			match act:
+				1: overlay_body.text += " In Act II, your ship can cross joined edges."
+				2: overlay_body.text += " In Act III, use C to capture hostile shots. Use E to release echoes."
+				3:
+					if has_all_parts:
+						overlay_body.text += " All three drive parts are recovered."
 	_show_flight_result()
 	flight_view.queue_redraw()
 	if state.get("projective") is Dictionary and not state.projective.get("offers", []).is_empty() and not is_instance_valid(modal) and not is_instance_valid(splash):
@@ -611,24 +723,138 @@ func _recent_echo_action() -> String:
 			"echo-released": return " · Released"
 	return ""
 
-func _current_notice() -> String:
+func _update_notice() -> void:
+	var priority: String = _priority_notice()
+	if not priority.is_empty():
+		route_lesson_clock = -1.0
+	var route_lesson: String = _route_lesson_text() if priority.is_empty() else ""
+	notice.text = priority if not priority.is_empty() else route_lesson if not route_lesson.is_empty() \
+		else str(state.get("lastEvent", state.get("chapter", {}).get("goal", "Reach the route exit.")))
+	if tutorial_prompt.visible:
+		notice.text = ""
+	var lesson: String = RouteLessonCue.text_for(state, lesson_cue_mode) if priority.is_empty() \
+		and not tutorial_prompt.visible and not is_instance_valid(splash) and not is_instance_valid(modal) else ""
+	if lesson_notice_text == lesson:
+		return
+	lesson_notice_text = lesson
+	lesson_notice.visible = not lesson.is_empty()
+	notice.self_modulate.a = 0.0 if lesson_notice.visible else 1.0
+	notice.accessibility_name = lesson
+	lesson_notice.queue_redraw()
+
+# Returns the section goal for the resume and pause cards. With include_hint, route chapters also show their hint.
+# A short play area shows the goal only, so that the card stays inside the view.
+func _section_brief(chapter: Dictionary, include_hint: bool) -> String:
+	var lines: PackedStringArray = []
+	var goal: String = str(chapter.get("goal", ""))
+	if not goal.is_empty():
+		lines.append("Goal: " + goal)
+	var hint: String = str(chapter.get("hint", ""))
+	if include_hint and not hint.is_empty() and str(chapter.get("kind", "")) == "level" and flight_view.size.y >= 400.0:
+		lines.append("Hint: " + hint)
+	return "\n".join(lines)
+
+# Returns the authored route lesson line for the current route progress, as the HTML reference did.
+# Chapters without authored lines use their chapter hint. Boss chapters and Level 0 show no line.
+# A line stays until it was visible for ROUTE_LESSON_SECONDS of flight time in total.
+# Priority notices and recent priority events come first. Their time does not count.
+func _route_lesson_text() -> String:
+	if state.get("phase", "") != "running" or tutorial_prompt.visible \
+			or is_instance_valid(splash) or is_instance_valid(modal):
+		route_lesson_clock = -1.0
+		return ""
+	var campaign: Dictionary = state.get("campaign", {})
+	var chapter: Dictionary = state.get("chapter", {})
+	var index: int = int(campaign.get("index", -1))
+	if index < 0 or str(chapter.get("kind", "")) != "level":
+		return ""
+	var lines: Array = []
+	var authored: Variant = campaign.get("lessonNotices")
+	if authored is Array and not (authored as Array).is_empty():
+		lines = authored
+	elif not str(chapter.get("hint", "")).is_empty():
+		lines = [{"at": 0.0, "text": str(chapter.get("hint", ""))}]
+	if lines.is_empty():
+		return ""
+	var now: float = float(state.get("time", 0.0))
+	var started: float = float(campaign.get("startedAt", now))
+	var key: String = "%d@%s" % [index, str(started)]
+	if key != route_lesson_key:
+		route_lesson_key = key
+		route_lesson_index = -1
+	if now - started < ROUTE_LESSON_DELAY:
+		return ""
+	var length: float = float(campaign.get("routeLength", chapter.get("routeLength", 0.0)))
+	var route_progress: float = clampf(float(state.get("cameraZ", 0.0)) / length, 0.0, 1.0) if length > 0.0 else 0.0
+	var current: int = -1
+	for line_index in range(lines.size()):
+		var line: Variant = lines[line_index]
+		if line is Dictionary and route_progress >= float(line.get("at", 0.0)):
+			current = line_index
+	if current < 0:
+		return ""
+	# Keep a line until it was visible for ROUTE_LESSON_MIN_SECONDS, unless the route passed two line points.
+	if route_lesson_index >= 0 and current == route_lesson_index + 1 and route_lesson_seen < ROUTE_LESSON_MIN_SECONDS:
+		current = route_lesson_index
+	if current != route_lesson_index:
+		route_lesson_index = current
+		route_lesson_seen = 0.0
+		route_lesson_clock = -1.0
+	if route_lesson_seen >= ROUTE_LESSON_SECONDS or RouteLessonCue._recent_priority_event(state):
+		route_lesson_clock = -1.0
+		return ""
+	if route_lesson_clock >= 0.0:
+		route_lesson_seen += maxf(0.0, now - route_lesson_clock)
+	route_lesson_clock = now
+	return str(lines[current].get("text", ""))
+
+func _draw_lesson_notice() -> void:
+	var font: Font = notice.get_theme_font("font")
+	var font_size: int = notice.get_theme_font_size("font_size")
+	lesson_notice.draw_string(font, Vector2(0.0, font.get_ascent(font_size)), lesson_notice_text,
+		HORIZONTAL_ALIGNMENT_CENTER, lesson_notice.size.x, font_size, notice.get_theme_color("font_color"))
+
+func _priority_notice() -> String:
 	var campaign: Dictionary = state.get("campaign", {})
 	if state.get("phase", "") == "won":
 		if state.get("practice", false):
 			return "Practice complete."
-		if int(campaign.get("index", -1)) == 26 and state.get("fleetProfile", {}).get("curvatureSeed", false):
-			return "Curvature Seed banked. Act III complete."
-		return "Part banked. Continue to the next Act."
+		return "%s saved." % _current_part_name(campaign)
 	var warning_until: Variant = state.get("drive", {}).get("warningUntil")
 	if warning_until != null and float(warning_until) > float(state.get("time", 0)):
 		return "Drive fault: space will fold. Right Shift removes the latest fold."
 	if campaign.get("bossPhase", "") == "salvage":
-		return "Collect the part. Reach extraction to save it."
+		return "Collect the %s. Then finish extraction to save it." % _current_part_name(campaign)
 	if campaign.get("bossPhase", "") == "exit":
-		return "Part aboard. Survive departure to save the recovered part."
+		return "%s aboard. Hold course until extraction ends." % _current_part_name(campaign)
 	if int(campaign.get("index", -1)) == -1:
 		return _first_contact_notice(campaign)
-	return str(state.get("lastEvent", state.get("chapter", {}).get("goal", "Reach the route exit.")))
+	if state.get("phase", "") == "running" and state.get("projective") is Dictionary:
+		var message: String = _echo_rejection_notice()
+		if not message.is_empty():
+			return message
+	return ""
+
+func _echo_rejection_notice() -> String:
+	var events: Array = state.get("events", [])
+	var now: float = float(state.get("time", 0))
+	for index in range(events.size() - 1, -1, -1):
+		var event: Dictionary = events[index]
+		if event.type in ["chapter-start", "echo-captured", "echo-released"] or now - float(event.time) > 1.0:
+			break
+		if event.type != "echo-action-blocked":
+			continue
+		match event.reason:
+			"full": return "Echo storage is full."
+			"range": return "No hostile shot in range."
+			"empty": return "Capture a shot to store echoes."
+			"capture-cooldown": return "Capture is recharging."
+			"release-cooldown": return "Release is recharging."
+	return ""
+
+func _current_part_name(campaign: Dictionary) -> String:
+	var part: Variant = campaign.get("repairPart")
+	return str(PART_NAMES.get(part.get("id"), "Repair part")) if part is Dictionary else "Repair part"
 
 func _update_tutorial_prompt(prompt: String, training: Dictionary) -> void:
 	var text := ""
@@ -760,12 +986,12 @@ func _primary_action() -> void:
 		state.phase = "running"
 		state.restoredCheckpoint = false
 	elif phase == "lost":
-		simulation.retry(state)
+		simulation.retry(state, qa)
 		state.phase = "running"
 		flight_view.reset_motion()
 	elif phase in ["cleared", "won"]:
 		if state.get("practice", false):
-			simulation.retry(state)
+			simulation.retry(state, qa)
 			state.phase = "running"
 			flight_view.reset_motion()
 		else:
@@ -782,10 +1008,10 @@ func _advance() -> void:
 		state.shipId = selected
 	if int(state.get("campaign", {}).get("index", -1)) == 26 and state.get("phase", "") == "won" and bool(state.get("fleetProfile", {}).get("curvatureSeed", false)):
 		state.localRankId = ""
-		simulation.enter_chapter(state, 18)
+		simulation.enter_chapter(state, 18, qa)
 		state.phase = "running"
 	else:
-		simulation.continue_campaign(state)
+		simulation.continue_campaign(state, qa)
 	flight_view.reset_motion()
 	clear_time = 0.0
 	_save()
@@ -833,9 +1059,10 @@ func _toggle_sound() -> void:
 	_save()
 	_update_ui()
 
-func _open_menu(kind: String) -> void:
+func _open_menu(kind: String, cancel: Callable = Callable()) -> VBoxContainer:
 	if is_instance_valid(splash) or is_instance_valid(modal):
-		return
+		return null
+	var close_action: Callable = cancel if cancel.is_valid() else _close_menu
 	if state.get("phase", "") == "running":
 		state.phase = "paused"
 	held.clear()
@@ -856,10 +1083,10 @@ func _open_menu(kind: String) -> void:
 		frame.border_color = Color("806e4b")
 		modal.theme.set_stylebox("embedded_border", "Window", frame)
 		modal.theme.set_stylebox("embedded_unfocused_border", "Window", frame)
-	modal.close_requested.connect(_close_menu)
+	modal.close_requested.connect(close_action)
 	add_child(modal)
 	var dialog_input := DialogInput.new()
-	dialog_input.cancelled.connect(_close_menu)
+	dialog_input.cancelled.connect(close_action)
 	modal.add_child(dialog_input)
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -872,6 +1099,8 @@ func _open_menu(kind: String) -> void:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	scroll.resized.connect(_keep_dialog_focus_visible.bind(scroll))
 	column.add_child(scroll)
 	var content := VBoxContainer.new()
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -883,12 +1112,21 @@ func _open_menu(kind: String) -> void:
 		"options": _options_content(content)
 		"evolution": _evolution_content(content)
 		"leaderboard": _leaderboard_content(content)
-		_: _guide_content(content)
-	column.add_child(_button("Close", _close_menu))
+		"guide": _guide_content(content)
+	column.add_child(_button("Back to Options" if cancel.is_valid() else "Close", close_action))
 	_resize()
 	modal.popup_centered(modal.size)
 	_resize()
 	overlay.visible = false
+	return content
+
+func _keep_dialog_focus_visible(scroll: ScrollContainer) -> void:
+	await get_tree().process_frame
+	if not is_instance_valid(scroll) or not scroll.is_visible_in_tree():
+		return
+	var focused := scroll.get_viewport().gui_get_focus_owner()
+	if is_instance_valid(focused) and scroll.is_ancestor_of(focused):
+		scroll.ensure_control_visible(focused)
 
 func _close_menu() -> void:
 	if not is_instance_valid(modal):
@@ -944,14 +1182,14 @@ func _leaderboard_content(content: VBoxContainer) -> void:
 func _show_flight_result() -> void:
 	var result := Leaderboard.outcome(state)
 	flight_result.visible = not result.is_empty()
-	overlay_note.visible = flight_view.size.y >= 400 and result.is_empty()
+	overlay_note.visible = flight_view.size.y >= 400 and result.is_empty() and state.get("phase", "") != "won"
 	if result.is_empty():
 		shown_result.clear()
 		return
 	if result == shown_result:
 		return
 	shown_result = result
-	var rank_text := "Practice score" if state.get("practice", false) else "Unranked flight score"
+	var rank_text := "Practice score" if state.get("practice", false) else "Unranked · Imported progress and Act III replays do not rank."
 	if not state.get("practice", false) and Leaderboard.valid_id(result.id):
 		var before := leaderboard
 		leaderboard = Leaderboard.clean(leaderboard + [result])
@@ -979,7 +1217,7 @@ func _guide_content(content: VBoxContainer) -> void:
 	_paragraph(content, "Trailing squares show fold depth. A small side mark follows orientation through a reflecting join. Border shapes identify the shared edge rules.")
 	_paragraph(content, "A broken orange arc marks damage due. Green conversion marks mean capture or Ward. Small grey fragments mean completed travel.")
 	_paragraph(content, "Player shots complete 3400 physical units. Hostile shots complete 1020. Holds and position jumps spend no travel. A fold makes both sides travel faster.")
-	_paragraph(content, "Source preparation shows when an attack is forming. Follow actual shots. No target line or future return marker is shown.")
+	_paragraph(content, "A blue meter marks an entering enemy. An orange ring marks an attack that is forming. Follow the actual shots.")
 	_paragraph(content, "The fixed circle marks the collision core. Ship bank and exhaust are decorative.")
 	_paragraph(content, "The accepted side changes with fold count. Equipment acts in slot order. Stored damage remains a later threat.")
 	_paragraph(content, "Act II uses identified edge joins. Returning enemies keep their identity, health, and equipment.")
@@ -1167,7 +1405,6 @@ func _return_from_practice() -> void:
 		return
 	state = practice_return
 	practice_return = {}
-	state.phase = "paused"
 	flight_view.state = state
 	flight_view.reset_motion()
 	_save()
@@ -1193,6 +1430,7 @@ func _options_content(content: VBoxContainer) -> void:
 		label.custom_minimum_size.x = 112
 		row.add_child(label)
 		var slider := HSlider.new()
+		slider.accessibility_name = label.text
 		slider.min_value = 0
 		slider.max_value = 1
 		slider.step = 0.01
@@ -1205,24 +1443,26 @@ func _options_content(content: VBoxContainer) -> void:
 		row.add_child(slider)
 	_paragraph(content, "Progress transfer", Color("f0e4bd"))
 	_paragraph(content, "Copy the complete progress JSON between the browser game and this port. Existing browser data is not read automatically.")
-	content.add_child(_button("Import progress JSON", func(): _progress_dialog(true)))
-	content.add_child(_button("Export progress JSON", func(): _progress_dialog(false)))
+	var import_button := _button("Import progress JSON", func(): _progress_dialog(true))
+	import_button.name = "ImportProgress"
+	content.add_child(import_button)
+	var export_button := _button("Export progress JSON", func(): _progress_dialog(false))
+	export_button.name = "ExportProgress"
+	content.add_child(export_button)
 	_paragraph(content, "Local source and assets retain their production records. No source license has been selected.", Color("879da4"))
 
 func _progress_dialog(importing: bool) -> void:
 	_close_menu()
-	_open_menu("transfer")
-	var column: VBoxContainer = modal.get_child(1).get_child(0)
-	var scroll: ScrollContainer = column.get_child(0)
-	var content: VBoxContainer = scroll.get_child(0)
-	for child in content.get_children():
-		child.queue_free()
+	var content := _open_menu("transfer", _return_to_options.bind(importing))
+	if content == null:
+		return
 	modal.title = "Import progress" if importing else "Export progress"
 	_paragraph(content, "Paste the complete progress JSON." if importing else "Select and copy the complete progress JSON.")
 	var text := TextEdit.new()
 	text.custom_minimum_size = Vector2(0, 220)
 	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	text.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	text.accessibility_name = "Progress JSON"
 	text.editable = importing
 	if not importing:
 		text.text = store.export_progress(state, preferences)
@@ -1240,6 +1480,7 @@ func _progress_dialog(importing: bool) -> void:
 				return
 			state = loaded_state
 			state.phase = "ready"
+			practice_return.clear()
 			preferences.merge(imported.get("preferences", {}), true)
 			audio.set_preferences(preferences)
 			flight_view.state = state
@@ -1249,6 +1490,13 @@ func _progress_dialog(importing: bool) -> void:
 	else:
 		content.add_child(_button("Select all", func(): text.grab_focus(); text.select_all()))
 	text.grab_focus()
+
+func _return_to_options(importing: bool) -> void:
+	_close_menu()
+	var content := _open_menu("options")
+	if content != null:
+		var button: Button = content.get_node("ImportProgress" if importing else "ExportProgress")
+		button.grab_focus()
 
 func _evolution_content(content: VBoxContainer) -> void:
 	var projective: Dictionary = state.get("projective", {})
@@ -1327,7 +1575,11 @@ func diagnostic() -> Dictionary:
 		var world_point: Vector2 = flight_view.get_global_transform() * marked_shot
 		protected_point = {"x": world_point.x, "y": world_point.y}
 	body["hud"] = {"status": status.text, "readings": readings.text, "information": information.text,
-		"notice": tutorial_prompt_text if tutorial_prompt.visible else notice.text,
+		"notice": tutorial_prompt_text if tutorial_prompt.visible else lesson_notice_text if lesson_notice.visible else notice.text,
+		"progress": {"visible": progress.is_visible_in_tree(), "name": progress.accessibility_name,
+			"value": progress.value, "total": progress.max_value},
+		"controlHelpWidth": controls.size.x,
+		"card": {"visible": overlay.is_visible_in_tree(), "title": overlay_title.text, "body": overlay_body.text},
 		"tutorialPrompt": {"visible": tutorial_prompt.is_visible_in_tree(), "text": tutorial_prompt_text,
 			"rect": {"x": prompt_rect.position.x, "y": prompt_rect.position.y, "width": prompt_rect.size.x, "height": prompt_rect.size.y},
 			"fontSize": tutorial_prompt_action.get_theme_font_size("font_size"), "protectedPoint": protected_point}}

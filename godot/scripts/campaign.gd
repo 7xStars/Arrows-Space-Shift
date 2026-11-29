@@ -2,6 +2,7 @@ extends RefCounted
 const Data = preload("res://scripts/game_data.gd")
 const Space = preload("res://scripts/space_core.gd")
 const Edge = preload("res://scripts/edge_core.gd")
+const Arena = preload("res://scripts/arena_geometry.gd")
 const Upgrades = preload("res://scripts/upgrades.gd")
 const Fleet = preload("res://scripts/fleet.gd")
 const Random = preload("res://scripts/random.gd")
@@ -16,23 +17,21 @@ static func chapter(s: Dictionary) -> Dictionary:
 static func is_tutorial(s: Dictionary) -> bool:
 	return s.get("campaign",{}).get("index",-1)==-1
 static func is_boss(s: Dictionary) -> bool:
-	return chapter(s).get("kind","")=="boss"
+	return Arena.is_boss(s)
 static func is_scrolling(s: Dictionary) -> bool:
 	return chapter(s).get("kind","")=="level"
 static func is_surface(s: Dictionary) -> bool:
-	return is_scrolling(s) and chapter(s).get("kleinSurface",false)
+	return Arena.is_surface_route(s)
 static func is_projective(s: Dictionary) -> bool:
-	return chapter(s).get("projectiveSurface",false) or chapter(s).get("projectiveBoss",false)
+	return Arena.is_projective(s)
 static func hybrid_active(s: Dictionary) -> bool:
-	return chapter(s).get("hybrid",false) and s.campaign.get("hybridPhase",1)>=3 and s.time>=s.campaign.get("hybridJoinReadyAt",s.campaign.get("phaseBreakUntil",0))
+	return Arena.hybrid_active(s)
 static func surface_trace(s: Dictionary,p: Dictionary,dx: float,dy: float) -> Dictionary:
-	return Edge.trace_projective_surface(p,dx,dy) if is_projective(s) else Edge.trace_klein(p,dx,dy)
+	return Arena.trace(p, dx, dy, Arena.uses_projective(s))
 static func arena_y(s: Dictionary,z: float) -> float:
-	if is_surface(s): return s.facing*Space.space_distance(s.get("surfaceViewZ",0),z,s.fields)
-	return Space.space_distance(0 if is_boss(s) else s.get("cameraZ",0),z,s.fields)
+	return Arena.y(s, z)
 static func arena_z(s: Dictionary,y: float) -> float:
-	if is_surface(s): return Space.advance_through_space(s.get("surfaceViewZ",0),s.facing*y,s.fields)
-	return Space.advance_through_space(0 if is_boss(s) else s.get("cameraZ",0),y,s.fields)
+	return Arena.z(s, y)
 static func event(s: Dictionary,type: String,details: Dictionary={}) -> void:
 	var value={"time":s.time,"type":type};value.merge(details,true);s.events.append(value)
 static func pressure_budget(c: Dictionary):
@@ -150,8 +149,9 @@ static func spawn_route(s: Dictionary) -> void:
 		s.asteroids.append({"id":"rock-"+str(i),"x":x,"z":z,"radius":radius,"hp":2,"maxHp":2,"shape":int(random.next_float()*10000),"rotation":random.next_float()*TAU,"presented":false})
 	s.campaign.pressureBudget=pressure_budget(c);s.campaign.routeLength=c.routeLength;s.campaign.lessonNoticeIndex=-1
 	event(s,"route-start",{"chapter":s.campaign.index,"length":c.routeLength,"carriers":s.enemies.size(),"pressure":s.campaign.pressureBudget})
-static func enter(s: Dictionary,index: int) -> void:
+static func enter(s: Dictionary,index: int,keep_events: bool=true) -> void:
 	Journey.end_all(s,"scene-exit")
+	if not keep_events:s.events=[]
 	var serial=s.get("campaign",{}).get("enemySerial",0);var previous=s.get("projective")
 	s.campaign={"index":index,"defeated":0,"asteroidsBroken":0,"enemySerial":serial,"startedAt":s.time,"wraps":0,"routeReached":false,"scrollDistance":0,"metrics":{"grazes":0,"seamCrossings":0,"seamEvidence":0,"folds":0,"unfolds":0,"foldEvidence":0,"damage":0,"kills":0,"wavesCleared":0}}
 	var data=Data.get_data();s.chapter=(data.tutorial if index==-1 else data.chapters[index]).duplicate(true);var c=chapter(s)

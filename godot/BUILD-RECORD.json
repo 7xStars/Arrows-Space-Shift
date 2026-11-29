@@ -1,25 +1,126 @@
 {
-  "version": "0.26.1-godot-route-pressure.1-60-leaderboard.2",
-  "godotVersion": "4.7.2",
-  "physicsTicksPerSecond": 60,
+  "version": "0.26.1-godot-readiness.3",
+  "godotVersion": "4.7.2.stable.official.ed1daf0bf",
+  "sourceSnapshotSha256": "17c8b4e09ab26bfe8054204e6e9512df978d72fafaa3c36539f28129a9975941",
+  "sourceInputCount": 367,
+  "buildManifestSha256": "0751f70dfb8ee3d4042bf7146d45387bc39dfc956848992bdfc902fa679302e9",
   "archives": {
     "web": {
-      "file": "Arrow-Space-Shift-Godot-Web-Leaderboard.zip",
-      "bytes": 39101377,
-      "sha256": "7700627bc1eb62fe66971cb5ad582e017446b39d861c9101c902dbb3c39397b6"
+      "file": "ArrowSpaceShift-0.26.1-godot-readiness.3-Web.zip",
+      "bytes": 39124517,
+      "sha256": "b99c7d1459ffaf93885c844af5c1bad9ce9a555774831d32824018fa41541087"
     },
     "windows": {
-      "file": "Arrow-Space-Shift-Godot-Windows-Leaderboard.zip",
-      "bytes": 66956951,
-      "sha256": "0c75884fd0eb287e8acfd016741d441bed911aa60fd82bfa3b636e67d20d1182"
+      "file": "ArrowSpaceShift-0.26.1-godot-readiness.3-Windows.zip",
+      "bytes": 66980427,
+      "sha256": "0a71c419e691c240e161fa0e73bbbdc8c062ab4a5db79f060d5b72af974b8a57"
     }
   },
-  "webPackSha256": "c6a6f758a5f5286ea18059d74b51286387b7edbb2259a20d6348e470578e6c03",
+  "targets": {
+    "web": {
+      "version": "0.26.1-godot-readiness.3-web",
+      "callback_hz": 60,
+      "simulation_hz": 120,
+      "config_sha256": "9336ce1bb70ebf83050fb0e7d329579d1b540d7972f5ab329fac65c19d6dc977",
+      "files": [
+        {
+          "path": "web/GODOT-LICENSE.txt",
+          "bytes": 1149,
+          "sha256": "b0435e3b3e4e55238f05f4b306f30524a1b2e20147810d436eaa554fa6855c80"
+        },
+        {
+          "path": "web/index.audio.position.worklet.js",
+          "bytes": 2973,
+          "sha256": "be33985bc7160d6bf9646f259cd86b259cd67b02ccb297ee5c44f8ac84327bc8"
+        },
+        {
+          "path": "web/index.audio.worklet.js",
+          "bytes": 7298,
+          "sha256": "5b476a9c9ce642c0ee4256436d1bc31d9c38f868aca0f9a8e2a57c18d2dec2a3"
+        },
+        {
+          "path": "web/index.html",
+          "bytes": 3797,
+          "sha256": "1561379d34ca0f8d633326a1248788128d0542d940c9d7a0169b2a055ce51fc9"
+        },
+        {
+          "path": "web/index.js",
+          "bytes": 279815,
+          "sha256": "33c94cb3175f3333b82e2a3be5e8e86f77986f0aa2042b1631f6367a4e5bb6ba"
+        },
+        {
+          "path": "web/index.pck",
+          "bytes": 31272556,
+          "sha256": "a438c780cfd64dd5fc85920826f39f0eee03542a908c3f4cbfd0f003715dbb91"
+        },
+        {
+          "path": "web/index.png",
+          "bytes": 30593,
+          "sha256": "842322e8280fe646409a2f83eb5411ebcbe497658b1381676a716fc6f357f8fa"
+        },
+        {
+          "path": "web/index.wasm",
+          "bytes": 39514754,
+          "sha256": "fc74679e3b97f76878947fcd4fbe1268cbfa6188182a2e33bbc3f5dc9bfa57d0"
+        },
+        {
+          "path": "web/NOTICE.txt",
+          "bytes": 10664,
+          "sha256": "8483b9582d9cdd1b0254fecb8e10c882a7001bae8980b72cf12a56601a8bc386"
+        },
+        {
+          "path": "web/THIRD_PARTY_NOTICES.txt",
+          "bytes": 110086,
+          "sha256": "11a7bfd250dee2a41594e585fc261b7579d64554c61dc039a75bee03f1bb0806"
+        }
+      ]
+    },
+    "windows": {
+      "version": "0.26.1-godot-readiness.3-windows",
+      "callback_hz": 120,
+      "simulation_hz": 120,
+      "config_sha256": "d1a5efbc0330c63528fbdb2e45c5b142e291009b963bb172e88af3a2dae37c00",
+      "files": [
+        {
+          "path": "windows/ArrowSpaceShift-0.26.1-godot-readiness.3-windows.exe",
+          "bytes": 140541112,
+          "sha256": "0558eb275a73471b8414dc5897d2e975860b0644373ab0ca9c02ad8379d2d6f5"
+        },
+        {
+          "path": "windows/GODOT-LICENSE.txt",
+          "bytes": 1149,
+          "sha256": "b0435e3b3e4e55238f05f4b306f30524a1b2e20147810d436eaa554fa6855c80"
+        },
+        {
+          "path": "windows/NOTICE.txt",
+          "bytes": 10664,
+          "sha256": "8483b9582d9cdd1b0254fecb8e10c882a7001bae8980b72cf12a56601a8bc386"
+        },
+        {
+          "path": "windows/THIRD_PARTY_NOTICES.txt",
+          "bytes": 110086,
+          "sha256": "11a7bfd250dee2a41594e585fc261b7579d64554c61dc039a75bee03f1bb0806"
+        }
+      ]
+    }
+  },
   "automatedChecksOnCandidate": {
-    "webLeaderboard": 8,
-    "nativeLeaderboard": 18,
-    "nativeOpening": 55,
-    "nativeCampaign": 83,
-    "nativeProjectileJourneys": 88
+    "nativeAdapter": {
+      "passed": 304,
+      "total": 304
+    },
+    "webStage": {
+      "passed": 42,
+      "total": 42
+    },
+    "strictWebBossResponse": {
+      "passed": 0,
+      "total": 4,
+      "frameGapP95Ms": [
+        66.7,
+        116.7
+      ],
+      "limitMs": 33.4
+    }
   }
 }

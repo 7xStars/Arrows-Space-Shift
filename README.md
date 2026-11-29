@@ -2,7 +2,7 @@
 
 ## Godot edition
 
-The Godot project contains the current 60 Hz leaderboard candidate, 0.26.1-godot-route-pressure.1-60-leaderboard.2.
+The current Godot candidate is `0.26.1-godot-readiness.3`. This source builds the Acts I–III edition.
 Open [the Godot project](godot/project.godot) with Godot 4.7.2.
 See the [Godot guide](godot/README.md) for controls, scores, and tests.
 

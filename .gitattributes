@@ -6,3 +6,8 @@
 *.scsyndef binary
 *.webm binary
 *.zip binary
+
+# Preserve the recorded source bytes for these Godot scripts.
+godot/scripts/boss.gd -text
+godot/scripts/edge_core.gd -text
+godot/scripts/flight_simulation.gd -text

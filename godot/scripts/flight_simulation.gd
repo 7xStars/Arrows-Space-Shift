@@ -2,6 +2,7 @@ extends RefCounted
 const C=preload("res://scripts/campaign.gd")
 const Space=preload("res://scripts/space_core.gd")
 const Edge=preload("res://scripts/edge_core.gd")
+const Arena=preload("res://scripts/arena_geometry.gd")
 const U=preload("res://scripts/upgrades.gd")
 const Fleet=preload("res://scripts/fleet.gd")
 const Boss=preload("res://scripts/boss.gd")
@@ -21,20 +22,20 @@ func create_flight(options: Dictionary={}) -> Dictionary:
 	var next=options.get("continueAt",-1)
 	if next==18 and profile.projectiveModule or next==9 and profile.fleetUnlocked:C.enter(s,int(next));s.phase="ready"
 	return s
-func enter_chapter(s: Dictionary,index: int) -> void:
-	if index>=-1 and index<=26:C.enter(s,index)
-func retry(s: Dictionary) -> void:
+func enter_chapter(s: Dictionary,index: int,keep_events: bool=true) -> void:
+	if index>=-1 and index<=26:C.enter(s,index,keep_events)
+func retry(s: Dictionary, keep_events: bool = true) -> void:
 	Journey.end_all(s,"scene-exit")
 	var index=int(s.campaign.index);var checkpoint=s.campaign.checkpoint.duplicate(true)
 	for key in checkpoint:s[key]=checkpoint[key]
-	C.enter(s,index)
-func continue_campaign(s: Dictionary) -> bool:
+	C.enter(s,index,keep_events)
+func continue_campaign(s: Dictionary, keep_events: bool = true) -> bool:
 	if s.get("practice",false):return false
 	var index=int(s.campaign.index)
-	if s.phase=="cleared" and index<26:C.enter(s,index+1);return true
+	if s.phase=="cleared" and index<26:C.enter(s,index+1,keep_events);return true
 	if s.phase=="won" and not s.get("practice",false):
-		if index==8 and s.fleetProfile.fleetUnlocked:C.enter(s,9);record_event(s,"act-transition",{"from":8,"to":9,"shipId":s.shipId});return true
-		if index==17 and s.fleetProfile.projectiveModule:C.enter(s,18);record_event(s,"act-transition",{"from":17,"to":18,"shipId":s.shipId});return true
+		if index==8 and s.fleetProfile.fleetUnlocked:C.enter(s,9,keep_events);record_event(s,"act-transition",{"from":8,"to":9,"shipId":s.shipId});return true
+		if index==17 and s.fleetProfile.projectiveModule:C.enter(s,18,keep_events);record_event(s,"act-transition",{"from":17,"to":18,"shipId":s.shipId});return true
 	return false
 func choose_evolution(s: Dictionary,id: String) -> bool:return Ecology.choose_evolution(s,id)
 func read(s: Dictionary) -> Dictionary:return s.duplicate(true)
@@ -274,7 +275,7 @@ func route_screen_paths(s: Dictionary,paths: Array) -> Array:
 	for path in paths:result.append({"from":{"x":path.from.x,"y":C.arena_y(s,path.from.z)},"to":{"x":path.to.x,"y":C.arena_y(s,path.to.z)},"t0":path.get("t0",0),"t1":path.get("t1",1)})
 	return result
 func surface_hit(s: Dictionary,a: Array,b: Array,radius: float) -> bool:
-	return Edge.paths_hit_projective(a,b,radius,Edge.KLEIN_BOUNDS) if C.is_projective(s) else Edge.paths_hit(a,b,radius,Edge.KLEIN_BOUNDS)
+	return is_finite(Edge.surface_paths_time(a, b, radius, Arena.uses_projective(s)))
 func collect_drops(s: Dictionary,old: Dictionary,motion=null,recover_all: bool=false) -> void:
 	var klein=C.is_boss(s) or C.is_surface(s)
 	for drop in s.drops:
@@ -316,11 +317,10 @@ func projectile_target_active(actor: Dictionary) -> bool:
 	return actor.get("hp",1)>0 and not actor.get("escaped",false)
 
 func _projectile_context(s: Dictionary,owner: String,old_ship: Dictionary,ship_motion: Variant,enemy_motions: Dictionary) -> Dictionary:
-	var klein_route: bool=C.is_surface(s)
-	var surface: bool=C.is_boss(s) or klein_route
+	var surface: bool=Arena.has_chart(s)
 	var geometry:=FoldGeometry.new(s.fields)
-	var origin: float=s.get("surfaceViewZ",0.0) if klein_route else 0.0
-	var axis_sign: float=float(s.facing) if klein_route else 1.0
+	var origin: float=Arena.origin(s) if surface else 0.0
+	var axis_sign: float=Arena.axis(s)
 	var to_point: Callable=func(z: float)->float:return axis_sign*geometry.distance(origin,z)
 	var from_y: Callable=func(y: float)->float:return geometry.advance(origin,axis_sign*y)
 	var context: Dictionary={"owner":owner,"surface":surface,"projective":false,
@@ -365,7 +365,7 @@ func advance_projectile(s: Dictionary,shot: Dictionary,dt: float,old_ship: Dicti
 		if tick_cache is Dictionary:tick_cache[owner]=base
 	var context: Dictionary=base.duplicate()
 	context.collect_world_paths=collect_world_paths
-	context.projective=Boss.use_projective(s,shot) if C.is_boss(s) else C.is_projective(s)
+	context.projective=Arena.uses_projective(s, shot)
 	var player_paths: Array=context.player_paths
 	var prepared: Variant=null
 	if owner=="enemy":

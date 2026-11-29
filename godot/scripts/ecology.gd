@@ -1,6 +1,9 @@
 extends RefCounted
 const Data=preload("res://scripts/game_data.gd")
 const Space=preload("res://scripts/space_core.gd")
+const Arena=preload("res://scripts/arena_geometry.gd")
+const Edge=preload("res://scripts/edge_core.gd")
+const FoldGeometry=preload("res://scripts/fold_geometry.gd")
 const Random=preload("res://scripts/random.gd")
 const Journey=preload("res://scripts/projectile_journey.gd")
 
@@ -39,21 +42,47 @@ static func choose_evolution(s: Dictionary,id: String) -> bool:
 	if id=="deep-chamber":s.projective.capacity+=3
 	s.phase="running";event(s,"evolution-chosen",{"id":id});s.lastEvent=definition.name+" installed. Capture to power it.";return true
 static func echo_range(s: Dictionary,shot: Dictionary) -> float:
-	var center_y=s.facing*Space.space_distance(s.get("surfaceViewZ",0),s.z,s.fields);var shot_y=s.facing*Space.space_distance(s.get("surfaceViewZ",0),shot.z,s.fields);var dx=shot.x-s.x
-	return minf(sqrt(dx*dx+(shot_y-center_y)*(shot_y-center_y)),minf(sqrt((dx+800)*(dx+800)+(880-shot_y-center_y)*(880-shot_y-center_y)),sqrt((dx-800)*(dx-800)+(880-shot_y-center_y)*(880-shot_y-center_y))))
+	var origin: Dictionary = {"x": s.x, "y": Arena.y(s, s.z)}
+	var target: Dictionary = {"x": shot.x, "y": Arena.y(s, shot.z)}
+	var has_chart: bool = Arena.has_chart(s)
+	if has_chart:
+		origin = Arena.normalize(origin, Arena.uses_projective(s))
+	return sqrt(_echo_distance_squared(s, shot, origin, target, has_chart))
+
+static func _echo_distance_squared(s: Dictionary, shot: Dictionary, origin: Dictionary, target: Dictionary, has_chart: bool, maximum: float = INF) -> float:
+	if not has_chart:
+		var dx: float = target.x - origin.x
+		var dy: float = target.y - origin.y
+		return dx * dx + dy * dy
+	var projective: bool = Arena.uses_projective(s, shot)
+	return Edge.chart_distance_squared(origin, Arena.normalize(target, projective), projective, maximum)
 
 static func capture_targets(s: Dictionary) -> Array:
 	var projective: Variant = s.get("projective")
-	if projective == null or projective.captureCooldown > 0 or not equipped(s):
+	if projective == null or projective.captureCooldown > 0 or not equipped(s) or s.enemyShots.is_empty():
 		return []
 	var slots: int = int(projective.capacity) - int(projective.echoes)
 	if slots <= 0:
 		return []
 	var capture_range: float = 137.0 if has(s, "wide-net") else 105.0
 	var limit: int = 3 if has(s, "quick-return") else 2
-	var available: Array = s.enemyShots.filter(func(shot): return not shot.get("dead", false) and echo_range(s, shot) <= capture_range)
-	available.sort_custom(func(a, b): return echo_range(s, a) < echo_range(s, b))
-	return available.slice(0, mini(limit, slots))
+	var geometry := FoldGeometry.new(s.fields)
+	var chart_origin: float = Arena.origin(s)
+	var axis: float = Arena.axis(s)
+	var origin: Dictionary = {"x": s.x, "y": axis * geometry.distance(chart_origin, s.z)}
+	var has_chart: bool = Arena.has_chart(s)
+	if has_chart:
+		origin = Arena.normalize(origin, Arena.uses_projective(s))
+	var available: Array = []
+	for shot in s.enemyShots:
+		if shot.get("dead", false):
+			continue
+		var target: Dictionary = {"x": shot.x, "y": axis * geometry.distance(chart_origin, shot.z)}
+		var square: float = _echo_distance_squared(s, shot, origin, target, has_chart, capture_range)
+		if square <= capture_range * capture_range:
+			available.append({"shot": shot, "square": square, "order": available.size()})
+	available.sort_custom(func(a, b): return a.order < b.order if a.square == b.square else a.square < b.square)
+	return available.slice(0, mini(limit, slots)).map(func(entry): return entry.shot)
 
 static func capture(s: Dictionary) -> int:
 	if not equipped(s) or s.get("projective")==null or s.projective.captureCooldown>0:return 0
@@ -88,8 +117,15 @@ static func tick(s: Dictionary,input: Dictionary,dt: float) -> void:
 	if not equipped(s) or s.get("projective")==null or s.phase!="running":return
 	var p=s.projective
 	for field in ["captureCooldown","releaseCooldown","wardCooldown","orbitClock"]:p[field]=maxf(0,p[field]-dt)
-	if input.get("capture",false):capture(s)
-	if input.get("release",false):release(s)
+	if input.get("capture", false):
+		var cooling: bool = p.captureCooldown > 0
+		if capture(s) == 0 and input.get("capturePressed", false):
+			var reason := "full" if p.echoes >= p.capacity else "capture-cooldown" if cooling else "range"
+			event(s, "echo-action-blocked", {"action": "capture", "reason": reason})
+	if input.get("release", false):
+		if release(s) == 0 and input.get("releasePressed", false):
+			var reason := "empty" if p.echoes < 1 else "release-cooldown"
+			event(s, "echo-action-blocked", {"action": "release", "reason": reason})
 	if has(s,"echo-orbit") and p.orbitClock<=0:
 		p.orbitClock=2.6
 		if p.echoes>0:p.echoes-=1;p.released+=1;s.shots.append(echo_shot(s,-.32 if int(p.released)%2 else .32,.8));event(s,"echo-orbit",{"x":s.x,"z":s.z})

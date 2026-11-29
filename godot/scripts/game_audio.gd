@@ -3,16 +3,19 @@ extends Node
 enum CuePriority { ROUTINE = 1, STORED_DAMAGE, CRITICAL }
 
 const Store = preload("res://scripts/save_store.gd")
+const RECOVERY_LIFT_DB := 9.0
+const RECOVERY_RISE_SECONDS := 0.2
 var preferences: Dictionary = {}
 var music_player: AudioStreamPlayer
 var synchronized: AudioStreamSynchronized
 var voices: Array[AudioStreamPlayer] = []
 var active_track: String = ""
-var last_state: Dictionary = {}
+var last_events: Array = []
 var event_cursor: int = 0
 var last_time: float = 0.0
 var cue_times: Dictionary = {}
 var duck_until: float = -1.0
+var recovery_lift: float = 0.0
 var admitted: int = 0
 var dropped: int = 0
 
@@ -40,6 +43,7 @@ func _select_track(key: String) -> void:
 	music_player.stop()
 	active_track = key
 	synchronized = null
+	recovery_lift = 0.0
 	if key == "title":
 		music_player.stream = load("res://assets/audio/title.ogg")
 	else:
@@ -85,12 +89,15 @@ func _cue(name: String, now: float, priority: int = CuePriority.ROUTINE) -> void
 func process_state(state: Dictionary) -> void:
 	if music_player == null or state.is_empty(): return
 	var time: float = float(state.get("time", 0.0))
+	var elapsed: float = maxf(0.0, time - last_time)
 	var events: Array = state.get("events", [])
-	if not is_same(state, last_state) or time < last_time or event_cursor > events.size():
-		last_state = state
+	if not is_same(events, last_events) or time < last_time or event_cursor > events.size():
+		last_events = events
 		event_cursor = 0
 		cue_times.clear()
 		duck_until = -1.0
+		recovery_lift = 0.0
+		elapsed = 0.0
 	last_time = time
 	var phase: String = str(state.get("phase", "ready"))
 	var index: int = int(state.get("campaign", {}).get("index", -1))
@@ -103,7 +110,9 @@ func process_state(state: Dictionary) -> void:
 	recovery = recovery or float(state.get("campaign", {}).get("phaseBreakUntil", 0)) > time
 	if synchronized != null:
 		synchronized.set_sync_stream_volume(0, linear_to_db(maxf(0.0001, float(preferences.musicVolume) * (0.16 if recovery or phase == "choosing" else 1.0))))
-		synchronized.set_sync_stream_volume(1, linear_to_db(maxf(0.0001, float(preferences.ambienceVolume))))
+		recovery_lift = minf(1.0, recovery_lift + elapsed / RECOVERY_RISE_SECONDS) if recovery else 0.0
+		var atmosphere: float = minf(1.0, float(preferences.ambienceVolume) * db_to_linear(RECOVERY_LIFT_DB * recovery_lift))
+		synchronized.set_sync_stream_volume(1, linear_to_db(maxf(0.0001, atmosphere)))
 	else:
 		music_player.volume_linear *= float(preferences.musicVolume)
 	for index_event in range(event_cursor, events.size()):
@@ -132,6 +141,10 @@ func _exit_tree() -> void:
 	synchronized = null
 
 func diagnostic() -> Dictionary:
-	return {"track": active_track, "playing": music_player != null and music_player.playing,
+	var report := {"track": active_track, "playing": music_player != null and music_player.playing,
 		"paused": music_player != null and music_player.stream_paused, "position": music_player.get_playback_position() if music_player != null else 0,
 		"voices": voices.size(), "admitted": admitted, "dropped": dropped, "sound": preferences.get("sound", true), "music": preferences.get("music", true)}
+	if synchronized != null:
+		report["coreDb"] = synchronized.get_sync_stream_volume(0)
+		report["atmosphereDb"] = synchronized.get_sync_stream_volume(1)
+	return report

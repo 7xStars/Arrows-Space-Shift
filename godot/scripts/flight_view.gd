@@ -3,6 +3,7 @@ extends Control
 const Space = preload("res://scripts/space_core.gd")
 const FoldGeometry = preload("res://scripts/fold_geometry.gd")
 const Edge = preload("res://scripts/edge_core.gd")
+const Arena = preload("res://scripts/arena_geometry.gd")
 const Operations = preload("res://scripts/upgrades.gd")
 const Campaign = preload("res://scripts/campaign.gd")
 const Data = preload("res://scripts/game_data.gd")
@@ -17,8 +18,6 @@ const MUTED := Color("87929b")
 const RESOURCE := Color("91bf71")
 const PART_BACKING := Color("071014")
 const ENTRY_TIME: float = 0.65
-const ROUND_SHOT_SAMPLES: float = 4.0
-const ROUND_SHOT_RING_STEP: float = TAU / 15.0
 
 var state: Dictionary = {}
 var preferences: Dictionary = {}
@@ -47,22 +46,11 @@ var arena_clip: Control
 var steering_draw_probe: Callable
 var world_canvas: Control
 var _paint: CanvasItem
-var _round_shot_scale: float = -1.0
-var _round_shot_textures: Dictionary[float, Texture2D] = {}
-var _projective_shot_texture: Texture2D
 var _layout_size := Vector2(-1.0, -1.0)
 var _layout_cache: Dictionary = {}
-var _projection_active: bool = false
-var _projection_geometry: FoldGeometry
-var _projection_boss: bool
-var _projection_origin: float
-var _projection_direction: int
-var _projection_center_x: float
-var _projection_zero_y: float
-var _projection_scale: float
+var _draw_geometry: FoldGeometry
 
 func _ready() -> void:
-	_projective_shot_texture = _make_projective_shot_texture()
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	clip_contents = true
@@ -123,12 +111,13 @@ func view_origin() -> float:
 		return float(state.get("surfaceViewZ", 0.0))
 	return float(state.get("cameraZ", 0.0))
 
+func _signed_view_y(z: float) -> float:
+	var origin: float = view_origin()
+	var distance: float = _draw_geometry.distance(origin, z) if _draw_geometry != null else Space.space_distance(origin, z, state.get("fields", []))
+	return view_direction() * distance
+
 func view_y(z: float) -> float:
-	if _projection_active:
-		var distance: float = _projection_geometry.distance(_projection_origin, z) if _projection_geometry != null else z - _projection_origin
-		var chart_y: float = _projection_direction * distance
-		return Edge.klein_y(chart_y) if _projection_boss else chart_y
-	var value: float = view_direction() * Space.space_distance(view_origin(), z, state.get("fields", []))
+	var value: float = _signed_view_y(z)
 	return Edge.klein_y(value) if is_boss() else value
 
 func layout() -> Dictionary:
@@ -148,16 +137,32 @@ func _view_layout() -> Dictionary:
 	return _layout_cache
 
 func project(x: float, z: float) -> Vector2:
-	if _projection_active:
-		return chart_point(x, view_y(z))
 	var box: Dictionary = _view_layout()
 	return Vector2(size.x * 0.5 + x * float(box.scale), float(box.zeroY) - view_y(z) * float(box.scale))
 
 func chart_point(x: float, y: float) -> Vector2:
-	if _projection_active:
-		return Vector2(_projection_center_x + x * _projection_scale, _projection_zero_y - y * _projection_scale)
 	var box: Dictionary = _view_layout()
 	return Vector2(size.x * 0.5 + x * float(box.scale), float(box.zeroY) - y * float(box.scale))
+
+func project_interaction(object: Dictionary) -> Vector3:
+	var x: float = object.get("x", 0.0)
+	var y := _signed_view_y(float(object.get("z", 0.0)))
+	var lateral_sign := 1.0
+	if is_boss():
+		var wrapped := Edge.klein_y(y)
+		# The displayed end image can reverse the lateral axis.
+		if absf(y) > 510.0 and absf(y - wrapped) > Edge.EPS and Arena.uses_projective(state, object):
+			var origin_y: float = Arena.y(state, state.z)
+			var image := Edge.nearest_mirrored_end(
+				{"x": state.x, "y": origin_y},
+				{"x": x, "y": origin_y + y * view_direction()}
+			)
+			if not image.is_empty():
+				x = image.x
+				lateral_sign = -1.0
+		y = wrapped
+	var point := chart_point(x, y)
+	return Vector3(point.x, point.y, lateral_sign)
 
 func in_combat_view(actor: Dictionary) -> bool:
 	var y: float = view_y(float(actor.get("z", 0.0)))
@@ -280,32 +285,22 @@ func _draw() -> void:
 		return
 	var box: Dictionary = _view_layout()
 	_draw_stars(box)
+	if _has_joined_edges():
+		var end_rule := "VIOLET END: MIRROR" if _has_mirrored_end() else "TEAL END: CONTINUE"
+		_text("GOLD SIDE: TURN · " + end_rule, Vector2(size.x * 0.5, box.top - 4), IVORY, 10)
 	var marker: String = _frame_marker()
 	var frame: String = "+" if int(state.get("facing", 1)) > 0 else "-"
 	var font_size: int = 8 if float(box.width) < 280 else 10
 	_text(marker + " · FRAME " + frame + " · CORE: LIVE · SQUARES: DEPTH", Vector2(box.left + 9, box.bottom + 12), TEAL, font_size, false)
 
-func _begin_draw_projection(box: Dictionary) -> void:
-	var fields: Array = state.get("fields", [])
-	_projection_geometry = FoldGeometry.new(fields) if not fields.is_empty() else null
-	_projection_boss = is_boss()
-	_projection_origin = view_origin()
-	_projection_direction = view_direction()
-	_projection_center_x = size.x * 0.5
-	_projection_zero_y = float(box.zeroY)
-	_projection_scale = float(box.scale)
-	_projection_active = true
-
-func _end_draw_projection() -> void:
-	_projection_active = false
-	_projection_geometry = null
-
 func _draw_world() -> void:
 	if state.is_empty():
 		return
+	var fields: Array = state.get("fields", [])
+	if not fields.is_empty():
+		_draw_geometry = FoldGeometry.new(fields)
 	_paint = world_canvas
 	var box: Dictionary = _view_layout()
-	_begin_draw_projection(box)
 	var arena := Rect2(Vector2(box.left, box.top), Vector2(box.width, box.height))
 	_draw_grid(box)
 	_draw_folds(box)
@@ -325,7 +320,7 @@ func _draw_world() -> void:
 	_paint.draw_rect(arena, Color("534a32"), false, 1.0)
 	if float(state.get("countdown", 0.0)) > 0:
 		_text("%d" % ceili(float(state.countdown)), Vector2(size.x * 0.5, size.y * 0.5), IVORY, 38)
-	_end_draw_projection()
+	_draw_geometry = null
 	_paint = self
 
 func _draw_stars(box: Dictionary) -> void:
@@ -403,10 +398,16 @@ func _field_intervals(start: float, finish: float) -> Array:
 	var last: float = first + length
 	return [{"start": first, "end": last}] if last <= 950.0 else [{"start": first, "end": 950.0}, {"start": -70.0, "end": -70.0 + last - 950.0}]
 
+func _has_joined_edges() -> bool:
+	return is_boss() or is_surface() or chapter().get("klein", false)
+
+func _has_mirrored_end() -> bool:
+	return chapter().get("projectiveSurface", false) or chapter().get("projectiveBoss", false) or Campaign.hybrid_active(state)
+
 func _draw_edges(box: Dictionary) -> void:
-	if not (is_boss() or is_surface() or chapter().get("klein", false)):
+	if not _has_joined_edges():
 		return
-	var projective: bool = chapter().get("projectiveSurface", false) or chapter().get("projectiveBoss", false) or Campaign.hybrid_active(state)
+	var projective := _has_mirrored_end()
 	for side in [box.left + 2.0, box.right - 2.0]:
 		_paint.draw_line(Vector2(side, box.top + 24), Vector2(side, box.bottom - 24), Color(BRASS, 0.6), 1.2)
 		for offset in [0.24, 0.5, 0.76]:
@@ -421,7 +422,6 @@ func _draw_edges(box: Dictionary) -> void:
 			else:
 				_paint.draw_line(p + Vector2(-7, -2), p + Vector2(7, -2), TEAL, 1.3)
 				_paint.draw_line(p + Vector2(-7, 2), p + Vector2(7, 2), TEAL, 1.3)
-	_text("GOLD SIDE: TURN · " + ("VIOLET END: MIRROR" if projective else "TEAL END: CONTINUE"), Vector2(size.x * 0.5, box.top + 15), IVORY, 9)
 
 func _draw_wake() -> void:
 	if not motion_enabled():
@@ -465,7 +465,8 @@ func _draw_reward(box: Dictionary) -> void:
 	var campaign: Dictionary = state.get("campaign", {})
 	var part: Variant = campaign.get("repairPart")
 	if part is Dictionary and not bool(part.get("collected", false)):
-		var p: Vector2 = project(float(part.get("x", 0)), float(part.get("z", 0)))
+		var image := project_interaction(part)
+		var p := Vector2(image.x, image.y)
 		var radius: float = maxf(11.0, 20.0 * float(box.scale))
 		_paint.draw_circle(p, radius + 3.0, PART_BACKING)
 		_paint.draw_arc(p, radius, 0, TAU, 32, TEAL, 1.6, true)
@@ -473,17 +474,17 @@ func _draw_reward(box: Dictionary) -> void:
 		var label_y: float = p.y - radius - 8.0
 		if label_y < float(box.top) + 16.0:
 			label_y = p.y + radius + 19.0
-		var name: String = str(part.get("id", "REPAIR PART")).replace("-", " ").to_upper()
-		_cue_label("STEER INTO " + name, Vector2(p.x, label_y), TEAL, 10, PART_BACKING)
+		_cue_label("COLLECT", Vector2(p.x, label_y), TEAL, 10, PART_BACKING)
 	if campaign.get("bossPhase", "") == "exit" and campaign.get("exit") is Dictionary:
 		var y: float = chart_point(0, float(campaign.exit.get("remaining", 0))).y
 		_paint.draw_line(Vector2(box.left, y), Vector2(box.right, y), TEAL, 2.0)
-		_text("EXTRACT THE RECOVERED PART", Vector2(size.x * 0.5, y - 10), TEAL, 11)
+		_cue_label("EXTRACTION", Vector2(size.x * 0.5, y - 10), TEAL, 10, PART_BACKING)
 
 func _draw_telegraphs() -> void:
 	var cue_color: Color = ORANGE.lightened(0.30)
+	var box: Dictionary = _view_layout()
 	for enemy in state.get("enemies", []):
-		if float(enemy.get("hp", 0)) <= 0 or not in_combat_view(enemy) or not bool(enemy.get("presented", false)):
+		if not bool(enemy.get("presented", false)) or not _enemy_visible(enemy):
 			continue
 		var warning: Variant = enemy.get("telegraph")
 		if not warning is Dictionary:
@@ -491,24 +492,32 @@ func _draw_telegraphs() -> void:
 		var p: Vector2 = project(float(enemy.x), float(enemy.z))
 		var remaining: float = float(warning.get("remaining", maxf(0, float(warning.get("until", state.get("time", 0))) - float(state.get("time", 0)))))
 		var duration: float = maxf(0.001, float(warning.get("duration", 0.65)))
-		var radius: float = maxf(10.0, 33.0 * float(_view_layout().scale))
+		var radius: float = maxf(10.0, 33.0 * float(box.scale))
 		var end_angle: float = -PI / 2.0 + TAU * clampf(1.0 - remaining / duration, 0.01, 1.0)
 		_paint.draw_arc(p, radius, -PI / 2.0, end_angle, 40, Color("071014"), 4.0, true)
 		_paint.draw_arc(p, radius, -PI / 2.0, end_angle, 40, cue_color, 2.0, true)
 		if bool(preferences.get("patternLabels", true)):
-			var label_position := p + Vector2(0, radius + 17)
-			if float(enemy.get("visibleFor", 0)) < ENTRY_TIME:
-				label_position.y = p.y - radius - 17
-				if label_position.y < float(_view_layout().top) + 12.0:
-					label_position = p + Vector2((radius + 52.0) * (1.0 if p.x < size.x * 0.5 else -1.0), 0)
-			_cue_label(str(warning.get("patternName", "PREPARING")), label_position, cue_color, 9)
+			var text: String = str(warning.get("patternName", "PREPARING"))
+			var label_width: float = _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			if label_width + 18.0 > float(box.width):
+				text = "PREPARING"
+				label_width = _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			var label_position := p - Vector2(0, radius + 6.0)
+			if label_position.y < float(box.top) + 15.0:
+				var direction := 1.0 if p.x < size.x * 0.5 else -1.0
+				label_position = p + Vector2(direction * (radius + label_width * 0.5 + 8.0), 0)
+			_cue_label(text, label_position, cue_color, 9)
+
+func _enemy_visible(enemy: Dictionary) -> bool:
+	return float(enemy.get("hp", 0)) > 0 and not enemy.get("escaped", false) \
+		and int(enemy.get("stage", 0)) <= int(state.get("stage", 0)) \
+		and enemy.get("waveActive", true) and enemy.get("routeActive", true) and in_combat_view(enemy)
 
 func _draw_enemies() -> void:
 	var box: Dictionary = _view_layout()
+	var entering_labels: Array[Rect2] = []
 	for enemy in state.get("enemies", []):
-		if float(enemy.get("hp", 0)) <= 0 or enemy.get("escaped", false) or int(enemy.get("stage", 0)) > int(state.get("stage", 0)) or not in_combat_view(enemy):
-			continue
-		if enemy.get("waveActive", true) == false or enemy.get("routeActive", true) == false:
+		if not _enemy_visible(enemy):
 			continue
 		var p: Vector2 = project(float(enemy.x), float(enemy.z))
 		var maximum: float = maxf(1.0, float(enemy.get("maxHp", enemy.get("hp", 1))))
@@ -533,10 +542,16 @@ func _draw_enemies() -> void:
 			if label_position.y + 4.0 > float(box.bottom):
 				meter.y = maxf(float(box.top) + 15.0, p.y - width * 0.55 - 9.0)
 				label_position.y = meter.y - 4.0
-			var side_margin := maxf(half, _font.get_string_size(entry_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x * 0.5) + 3.0
+			var label_width: float = _font.get_string_size(entry_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			var side_margin := maxf(half, label_width * 0.5) + 3.0
 			meter.x = clampf(meter.x, float(box.left) + side_margin, float(box.right) - side_margin)
 			label_position.x = meter.x
-			_text(entry_text, label_position, BLUE, 9)
+			var bounds := Rect2(label_position - Vector2(label_width * 0.5 + 2.0, 9.0), Vector2(label_width + 4.0, 12.0))
+			if entry_text != "ENTERING":
+				_text(entry_text, label_position, BLUE, 9)
+			elif not entering_labels.any(func(shown: Rect2) -> bool: return shown.intersects(bounds)):
+				_text(entry_text, label_position, BLUE, 9)
+				entering_labels.append(bounds)
 		elif enemy.get("training", false):
 			_text("%d / %d" % [ceili(float(enemy.hp)), ceili(maximum)], p - Vector2(0, width * 0.55 + 8), IVORY, 10)
 		elif enemy.get("boss", false):
@@ -592,9 +607,6 @@ func _draw_effects() -> void:
 func _draw_shots() -> void:
 	var box: Dictionary = _view_layout()
 	var scale: float = float(box.scale)
-	if scale != _round_shot_scale:
-		_round_shot_scale = scale
-		_round_shot_textures.clear()
 	var arena := Rect2(Vector2(box.left, box.top), Vector2(box.width, box.height))
 	var targets: Array = Ecology.capture_targets(state) if state.get("phase") == "running" and float(state.get("countdown", 0)) <= 0 else []
 	var guidance: Dictionary = state.get("campaign", {}).get("training", {})
@@ -604,7 +616,8 @@ func _draw_shots() -> void:
 		for shot in state.get(owner, []):
 			if shot.get("dead", false):
 				continue
-			var p: Vector2 = project(float(shot.get("x", 0)), float(shot.get("z", 0)))
+			var image := project_interaction(shot)
+			var p := Vector2(image.x, image.y)
 			if p.y < float(box.top) - 20 or p.y > float(box.bottom) + 20:
 				continue
 			var marks: Dictionary = projectile_marks(shot)
@@ -612,6 +625,7 @@ func _draw_shots() -> void:
 			var rule: String = str(marks.rule)
 			var color: Color = ORANGE if hostile else IVORY
 			var direction: Vector2 = projectile_direction(shot, hostile)
+			direction.x *= image.z
 			_draw_shot_marks(shot, marks, p, direction, scale)
 			if motion_enabled() and float(shot.get("hold", 0)) <= 0:
 				var gain: float = 1.0 / maxf(0.001, Space.metric_at(float(shot.get("z", 0)), state.get("fields", [])))
@@ -621,63 +635,18 @@ func _draw_shots() -> void:
 				if not targets.is_empty() and arena.has_point(p) and targets.any(func(target): return is_same(target, shot)):
 					_draw_capture_target(p, radius)
 				if rule == "projective":
-					var extent := Vector2.ONE * radius
-					_paint.draw_texture_rect(_projective_shot_texture, Rect2(p - extent, extent * 2.0), false, color)
+					_diamond(p, radius, color, true)
 				else:
-					_draw_round_hostile_shot(p, radius)
+					_paint.draw_circle(p, radius, color)
+					_paint.draw_arc(p, radius, 0, TAU, 16, IVORY, 0.7, true)
 				if not focus_shot.is_empty() and shot.get("objectId", "") == focus_shot and arena.has_point(p):
 					_draw_guided_shot(p, radius + 5.0)
 				if float(shot.get("damage", 1)) > 1:
 					_text("×%s" % str(shot.damage), p + Vector2(radius + 8, 3), ORANGE, 9)
 			else:
-				var dimensions := Vector2(maxf(3.0, 7.0 * scale), 18.0 * scale)
-				if direction == Vector2.UP:
-					_sprite("shot.player", p, dimensions)
-				else:
-					_paint.draw_set_transform(p, direction.angle() + PI / 2.0, Vector2.ONE)
-					_sprite("shot.player", Vector2.ZERO, dimensions)
-					_paint.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
-
-func _make_projective_shot_texture() -> Texture2D:
-	const SIZE: int = 64
-	var image := Image.create_empty(SIZE, SIZE, false, Image.FORMAT_RGBA8)
-	for row in range(SIZE):
-		for column in range(SIZE):
-			if absf(row + 0.5 - SIZE * 0.5) + absf(column + 0.5 - SIZE * 0.5) <= SIZE * 0.5:
-				image.set_pixel(column, row, Color.WHITE)
-	return ImageTexture.create_from_image(image)
-
-func _draw_round_hostile_shot(point: Vector2, radius: float) -> void:
-	var image_texture: Texture2D = _round_shot_textures.get(radius)
-	if image_texture == null:
-		image_texture = _make_round_shot_texture(radius)
-		_round_shot_textures[radius] = image_texture
-	var dimensions: Vector2 = image_texture.get_size() / ROUND_SHOT_SAMPLES
-	_paint.draw_texture_rect(image_texture, Rect2(point - dimensions * 0.5, dimensions), false)
-
-func _make_round_shot_texture(radius: float) -> Texture2D:
-	var half_extent: int = ceili((radius + 1.0) * ROUND_SHOT_SAMPLES)
-	var extent: int = half_extent * 2
-	var rgba := PackedByteArray()
-	rgba.resize(extent * extent * 4)
-	var inner_radius: float = maxf(0.0, radius * cos(ROUND_SHOT_RING_STEP * 0.5) - 1.0)
-	var body_color: int = ORANGE.to_abgr32()
-	for row in range(extent):
-		var y: float = (float(row - half_extent) + 0.5) / ROUND_SHOT_SAMPLES
-		for column in range(extent):
-			var x: float = (float(column - half_extent) + 0.5) / ROUND_SHOT_SAMPLES
-			var distance: float = sqrt(x * x + y * y)
-			var offset: int = (row * extent + column) * 4
-			if distance < inner_radius:
-				rgba.encode_u32(offset, body_color)
-			elif distance <= radius + 1.0:
-				var angle: float = fposmod(atan2(y, x), ROUND_SHOT_RING_STEP) - ROUND_SHOT_RING_STEP * 0.5
-				var edge_distance: float = absf(distance * cos(angle) - radius * cos(ROUND_SHOT_RING_STEP * 0.5))
-				var outline_alpha: float = 1.0 - clampf((edge_distance - 0.175) / 0.5, 0.0, 1.0)
-				var fill: Color = ORANGE if distance <= radius else Color.TRANSPARENT
-				rgba.encode_u32(offset, fill.blend(Color(IVORY, outline_alpha)).to_abgr32())
-	var image: Image = Image.create_from_data(extent, extent, false, Image.FORMAT_RGBA8, rgba)
-	return ImageTexture.create_from_image(image)
+				_paint.draw_set_transform(p, direction.angle() + PI / 2.0, Vector2.ONE)
+				_sprite("shot.player", Vector2.ZERO, Vector2(maxf(3.0, 7.0 * scale), 18.0 * scale))
+				_paint.draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
 
 func _draw_guided_shot(point: Vector2, offset: float) -> void:
 	for side: float in [-1.0, 1.0]:
@@ -795,7 +764,7 @@ func _projectile_rule(shot: Dictionary) -> String:
 	return "klein"
 
 func _frame_marker() -> String:
-	if not (is_boss() or is_surface()):
+	if not _has_joined_edges():
 		return "OPEN"
 	if chapter().get("hybrid", false):
 		if Campaign.hybrid_active(state):

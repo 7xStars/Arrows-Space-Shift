@@ -2,6 +2,7 @@ extends RefCounted
 
 const Space = preload("res://scripts/space_core.gd")
 const Edge = preload("res://scripts/edge_core.gd")
+const Arena = preload("res://scripts/arena_geometry.gd")
 const U = preload("res://scripts/upgrades.gd")
 const MAX_STEP = 1.0 / 480.0
 const EPS = 1.0e-9
@@ -16,11 +17,9 @@ static func ensure_journey(s: Dictionary, shot: Dictionary, owner: String = "") 
 		owner = shot.get("owner", "enemy")
 	shot.owner = owner
 	var chapter: Dictionary = s.get("chapter", {})
-	var campaign: Dictionary = s.get("campaign", {})
 	var hybrid: bool = chapter.get("hybrid", false)
-	var joined: bool = int(campaign.get("hybridPhase", 1)) >= 3 and float(s.get("time", 0.0)) >= float(campaign.get("hybridJoinReadyAt", campaign.get("phaseBreakUntil", 0.0)))
-	var projective: bool = chapter.get("projectiveBoss", false) or chapter.get("projectiveSurface", false) or hybrid and (joined or int(campaign.get("hybridPhase", 1)) == 2 and shot.get("projective", false))
-	var surface: bool = chapter.get("kind", "") == "boss" or chapter.get("kleinSurface", false)
+	var projective: bool = Arena.uses_projective(s, shot)
+	var surface: bool = Arena.has_chart(s)
 	var family: String = "hybrid" if hybrid else "projective" if projective and surface else "klein" if surface else "route"
 	var reference: String = "HYBRID-P-CENTER-V" if hybrid and projective else "HYBRID-K-V" if hybrid else "P-CENTER-V" if projective and surface else "K-V" if surface else "ROUTE-RANGE-K-V"
 	var budget: float = 3400.0 if owner == "player" else 1020.0
@@ -62,7 +61,15 @@ static func end_all(s: Dictionary, cause: String, owner: String = "") -> void:
 			s[key] = s[key].filter(func(shot): return not shot.get("dead", false))
 
 static func _point(shot: Dictionary, context: Dictionary) -> Dictionary:
-	return {"x": shot.x, "y": context.to_point.call(float(shot.z))}
+	var y: float = context.to_point.call(float(shot.z))
+	if context.get("surface", false):
+		var bounds: Dictionary = Edge.KLEIN_BOUNDS
+		# Keep a rounded chart boundary on the seam.
+		if y < bounds.bottom and y >= bounds.bottom - EPS:
+			y = bounds.bottom
+		elif y > bounds.top and y <= bounds.top + EPS:
+			y = bounds.top
+	return {"x": shot.x, "y": y}
 
 static func _at(segment: Dictionary, time: float) -> Dictionary:
 	var interval: float = segment.t1 - segment.t0
@@ -80,7 +87,7 @@ static func _length(paths: Array) -> float:
 static func _trace(point: Dictionary, end: Dictionary, context: Dictionary) -> Dictionary:
 	if not context.get("surface", false):
 		return {"x": end.x, "y": end.y, "crossings": [], "segments": [{"from": point, "to": end, "t0": 0.0, "t1": 1.0}]}
-	var result: Dictionary = Edge.trace_projective_surface(point, end.x - point.x, end.y - point.y) if context.get("projective", false) else Edge.trace_klein(point, end.x - point.x, end.y - point.y)
+	var result: Dictionary = Arena.trace(point, end.x - point.x, end.y - point.y, context.get("projective", false))
 	if result.segments.is_empty():
 		result.segments = [{"from": {"x": result.x, "y": result.y}, "to": {"x": result.x, "y": result.y}, "t0": 0.0, "t1": 1.0}]
 	return result
@@ -97,7 +104,7 @@ static func _trial(s: Dictionary, shot: Dictionary, dt: float, context: Dictiona
 	var end: Dictionary = _point(moved, context)
 	return {"shot": moved, "from": point, "to": end, "path": _trace(point, end, context)}
 
-static func _crossing(s: Dictionary, shot: Dictionary, crossing: Dictionary, context: Dictionary, fraction: float, representation_only: bool = false) -> void:
+static func _crossing(s: Dictionary, shot: Dictionary, crossing: Dictionary, context: Dictionary, fraction: float, representation_only: bool = false, keep_receiver_gates: bool = false) -> void:
 	var side: bool = crossing.edge in ["left", "right"]
 	if side:
 		shot.vz = -float(shot.get("vz", -145.0))
@@ -108,7 +115,7 @@ static func _crossing(s: Dictionary, shot: Dictionary, crossing: Dictionary, con
 	shot.surfaceCrossings = int(shot.get("surfaceCrossings", 0)) + 1
 	shot.lastCrossing = crossing.duplicate()
 	shot.lastCrossingAt = s.time
-	if context.get("clear_gates", false) and shot.has("gates"):
+	if not keep_receiver_gates and context.get("clear_gates", false) and shot.has("gates"):
 		shot.gates = {}
 	var event: Dictionary = crossing.duplicate()
 	event.merge({"time": s.time, "type": "klein-crossing", "actor": "player-shot" if shot.owner == "player" else "enemy-shot",
@@ -118,7 +125,7 @@ static func _crossing(s: Dictionary, shot: Dictionary, crossing: Dictionary, con
 		"transportParity": shot.get("transportParity", 0), "representationOnly": representation_only}, true)
 	s.events.append(event)
 
-static func _normalize(s: Dictionary, shot: Dictionary, context: Dictionary, fraction: float) -> void:
+static func _normalize(s: Dictionary, shot: Dictionary, context: Dictionary, fraction: float, keep_receiver_gates: bool = false) -> void:
 	if not context.get("surface", false):
 		return
 	var point: Dictionary = _point(shot, context)
@@ -131,7 +138,7 @@ static func _normalize(s: Dictionary, shot: Dictionary, context: Dictionary, fra
 	shot.x = result.x
 	shot.z = context.from_y.call(float(result.y))
 	for crossing in result.crossings:
-		_crossing(s, shot, crossing, context, fraction, true)
+		_crossing(s, shot, crossing, context, fraction, true, keep_receiver_gates)
 
 static func _boundary_time(s: Dictionary, shot: Dictionary, context: Dictionary) -> float:
 	var fields: Array = s.fields
@@ -166,7 +173,7 @@ static func _contact_time(paths: Array, contact: Dictionary, context: Dictionary
 	if contact.has("path_images"):
 		return Edge.prepared_paths_time(paths, prepared_contact(contact, context.projective), contact.radius, contact.get("half_width", 0.0))
 	if context.get("surface", false):
-		return Edge.paths_time_projective(paths, contact.paths, contact.radius, Edge.KLEIN_BOUNDS, contact.get("half_width", 0.0)) if context.get("projective", false) else Edge.paths_time(paths, contact.paths, contact.radius, Edge.KLEIN_BOUNDS, contact.get("half_width", 0.0))
+		return Edge.surface_paths_time(paths, contact.paths, contact.radius, context.get("projective", false), contact.get("half_width", 0.0))
 	return Edge.paths_time(paths, contact.paths, contact.radius, null, contact.get("half_width", 0.0))
 
 static func _operation_entry(paths: Array, shot: Dictionary, receivers: Array, context: Dictionary) -> Dictionary:
@@ -208,6 +215,7 @@ static func advance(s: Dictionary, shot: Dictionary, dt: float, context: Diction
 	var axis_sign: float = context.get("axis_sign", 1.0)
 	_normalize(s, shot, context, 0.0)
 	var elapsed: float = 0.0
+	var operated_at_current_time := false
 	var guard: int = 0
 	while elapsed < dt - 1.0e-12 and not shot.get("dead", false):
 		guard += 1
@@ -231,7 +239,7 @@ static func advance(s: Dictionary, shot: Dictionary, dt: float, context: Diction
 			at_edge = true
 			shot.x = crossing.x
 			shot.z = context.from_y.call(float(crossing.y))
-			_crossing(s, shot, crossing, context, elapsed / dt)
+			_crossing(s, shot, crossing, context, elapsed / dt, false, operated_at_current_time)
 		if at_edge:
 			continue
 		for crossing in candidate.path.crossings:
@@ -311,6 +319,8 @@ static func advance(s: Dictionary, shot: Dictionary, dt: float, context: Diction
 				result.paths.append({"from": {"x": path["from"].x, "z": context.from_y.call(float(path["from"].y))},
 					"to": {"x": path.to.x, "z": context.from_y.call(float(path.to.y))}, "t0": path.t0, "t1": path.t1})
 		elapsed += used
+		if used > 1.0e-13:
+			operated_at_current_time = false
 		if context.get("on_fold") is Callable:
 			context.on_fold.call(shot, old_depth)
 		if selected == "contact":
@@ -325,8 +335,10 @@ static func advance(s: Dictionary, shot: Dictionary, dt: float, context: Diction
 				context.on_before_end.call(result.physical_paths)
 			end_shot(s, shot, "journey-complete", elapsed / dt)
 		elif selected == "operation":
+			# Keep the receiver gate until the shot can move after the operation.
 			U.apply_operations_at(s, operation.actor, shot, operation.center)
-			_normalize(s, shot, context, elapsed / dt)
+			operated_at_current_time = true
+			_normalize(s, shot, context, elapsed / dt, true)
 		elif used <= 1.0e-13:
 			push_error("Projectile movement made no progress: " + str(shot.objectId))
 			break

@@ -2,6 +2,7 @@ extends RefCounted
 const C=preload("res://scripts/campaign.gd")
 const Space=preload("res://scripts/space_core.gd")
 const Edge=preload("res://scripts/edge_core.gd")
+const Arena=preload("res://scripts/arena_geometry.gd")
 const U=preload("res://scripts/upgrades.gd")
 const Fleet=preload("res://scripts/fleet.gd")
 const View=preload("res://scripts/combat_view.gd")
@@ -55,15 +56,15 @@ static func still(s: Dictionary,obj: Dictionary) -> Array:return [{"from":point(
 static func projectile_identity(s: Dictionary,shot: Dictionary) -> String:
 	if not shot.has("objectId"):s.projectileSerial=s.get("projectileSerial",0)+1;shot.objectId="shot:"+str(int(s.runSeed))+":"+str(s.projectileSerial)
 	return shot.objectId
-static func use_projective(s: Dictionary,obj: Dictionary) -> bool:
-	return C.chapter(s).get("projectiveBoss",false) or C.chapter(s).get("hybrid",false) and (C.hybrid_active(s) or s.campaign.get("hybridPhase",0)==2 and obj.get("projective",false))
 static func wrap_actor(s: Dictionary,obj: Dictionary,from: Dictionary,actor_key: String="") -> Dictionary:
-	var start=point(s,from);var end=point(s,obj);var result=Edge.trace_projective_surface(start,end.x-start.x,end.y-start.y) if use_projective(s,obj) else Edge.trace_klein(start,end.x-start.x,end.y-start.y)
+	var start=point(s,from);var end=point(s,obj)
+	var projective: bool = Arena.uses_projective(s, obj)
+	var result: Dictionary = Arena.trace(start, end.x - start.x, end.y - start.y, projective)
 	obj.x=result.x;obj.z=C.arena_z(s,result.y)
 	if int(result.twists)%2:
 		for key in ["vz","driftY","facing"]:
 			if obj.has(key):obj[key]*=-1
-	if use_projective(s,obj) and int(result.get("projectiveCrossings",0))%2:
+	if projective and int(result.get("projectiveCrossings",0))%2:
 		for key in ["vx","driftX"]:
 			if obj.has(key):obj[key]*=-1
 	if not result.crossings.is_empty():
@@ -104,8 +105,6 @@ static func phase_update(s: Dictionary,hooks) -> void:
 		if phase==2:core.patternSequence=["return","gap","crossfire"];core.patternConfig={"count":4,"beats":2,"recovery":1.2};left.patternSequence=["fan","aimed"];right.patternSequence=["wall","sweep"];text="Curvature anomaly: familiar patterns now demand captured echoes."
 		else:core.patternSequence=["spiral","return","convergence","gap"];core.patternConfig={"count":5,"beats":3,"recovery":1.1};left.patternSequence=["crossfire","fan"];right.patternSequence=["return","sweep","aimed"];text="Curvature Gate convergence: choose when to release your stored power."
 	s.campaign.announcement={"text":text,"until":s.time+4};s.lastEvent=text;hooks.record_event(s,"hybrid-phase" if hybrid else "curvature-phase",{"phase":phase,"previous":previous,"breakUntil":s.campaign.phaseBreakUntil,"joinReadyAt":s.campaign.get("hybridJoinReadyAt"),"playerJoinActive":C.hybrid_active(s)})
-static func paths_hit(s: Dictionary,a: Array,b: Array,radius: float,projective: bool=false) -> bool:
-	return Edge.paths_hit_projective(a,b,radius,Edge.KLEIN_BOUNDS) if projective else Edge.paths_hit(a,b,radius,Edge.KLEIN_BOUNDS)
 static func tick(s: Dictionary,input: Dictionary,dt: float,hooks) -> void:
 	if s.campaign.introRemaining>0:s.campaign.introRemaining=maxf(0,s.campaign.introRemaining-dt);return
 	s.time+=dt;s.invulnerable=maxf(0,s.invulnerable-dt);s.effects=s.effects.filter(func(e):return e.until>s.time);Ecology.tick(s,input,dt);hooks.tick_damaged_drive(s)
@@ -122,11 +121,11 @@ static func tick(s: Dictionary,input: Dictionary,dt: float,hooks) -> void:
 	s.fireClock=maxf(0,s.fireClock-dt)
 	if input.get("fire",false) and s.fireClock<=0:
 		s.shots.append({"x":s.x,"z":C.arena_z(s,C.arena_y(s,s.z)+25*s.facing),"vx":0,"vz":680*s.facing,"payload":U.loadout(s).map(func(seed):return seed.type),"bornAt":s.time,"owner":"player","geometryRule":"projective" if C.is_projective(s) else "hybrid" if C.chapter(s).get("hybrid",false) and s.campaign.get("hybridPhase",1)>=3 else "klein"});s.fireClock=.16;var fired=s.shots[-1].duplicate();fired.actor="player";hooks.record_event(s,"player-fire",fired)
-	var projective=C.is_projective(s) or C.hybrid_active(s)
 	for enemy in s.enemies:
 		if enemy.hp<=0 or not View.ready(s,enemy):enemy.telegraph=null;enemy.contacting=false;continue
 		hooks.tick_enemy_weapon(s,enemy,dt,true)
-		var touching=paths_hit(s,ship_motion.segments,motions.get(enemy.id,{}).get("segments",still(s,enemy)),32,projective)
+		var enemy_paths: Array = motions[enemy.id].segments
+		var touching: bool = is_finite(Edge.surface_paths_time(ship_motion.segments, enemy_paths, 32.0, Arena.uses_projective(s, enemy)))
 		if touching and not enemy.get("contacting",false):hooks.damage(s,"Ship contact. One hull point lost.",1,false,{"source":"ship","target":enemy.id})
 		enemy.contacting=touching
 	var projectile_cache: Dictionary={}
@@ -138,14 +137,23 @@ static func tick(s: Dictionary,input: Dictionary,dt: float,hooks) -> void:
 	if s.phase=="running" and s.campaign.bossPhase=="combat" and s.enemies.all(func(enemy):return enemy.hp<=0):
 		hooks.settle_debts(s,true)
 		if s.phase=="running":
-			Journey.end_all(s,"phase-clear","enemy");s.enemyShots=[];var last=s.campaign.get("lastDefeat",s.enemies[-1]);var position=Edge.trace_projective_surface(point(s,last),0,0) if C.chapter(s).get("hybrid",false) or C.is_projective(s) else Edge.trace_klein(point(s,last),0,0)
+			Journey.end_all(s,"phase-clear","enemy");s.enemyShots=[];var last=s.campaign.get("lastDefeat",s.enemies[-1])
+			var position: Dictionary = Arena.trace(point(s, last), 0.0, 0.0, Arena.uses_projective(s))
 			s.campaign.bossPhase="salvage";s.drive.warningUntil=null;var id="curvature-seed" if C.is_projective(s) else "projective-module" if C.chapter(s).get("hybrid",false) else "klein-relay"
 			s.campaign.repairPart={"id":id,"x":position.x,"z":C.arena_z(s,position.y),"collected":false,"readyAt":s.time+.35};s.lastEvent="Boss defeated. Collect the physical "+id+".";hooks.record_event(s,"boss-defeated",{"x":position.x,"y":position.y,"chapter":s.campaign.index})
 	if s.phase!="running":return
 	var part=s.campaign.get("repairPart")
 	if s.campaign.bossPhase=="salvage" and part!=null and not part.collected:
-		var position=Edge.trace_projective_surface(point(s,part),0,0) if part.id!="klein-relay" else Edge.trace_klein(point(s,part),0,0);part.x=position.x;part.z=C.arena_z(s,position.y)
-		if s.time>=part.readyAt and Edge.paths_hit(ship_motion.segments,still(s,part),28,Edge.KLEIN_BOUNDS):part.collected=true;s.campaign.bossPhase="exit";s.campaign.exit={"remaining":900.0,"total":900.0,"openedAt":s.time};s.lastEvent="Part aboard. Cross the exit to bank it.";hooks.record_event(s,"drive-part-collected",{"part":part.id,"x":part.x,"z":part.z})
+		var projective: bool = Arena.uses_projective(s)
+		var position: Dictionary = Arena.trace(point(s, part), 0.0, 0.0, projective)
+		part.x = position.x
+		part.z = C.arena_z(s, position.y)
+		if s.time >= part.readyAt and is_finite(Edge.surface_paths_time(ship_motion.segments, still(s, part), 28.0, projective)):
+			part.collected = true
+			s.campaign.bossPhase = "exit"
+			s.campaign.exit = {"remaining": 900.0, "total": 900.0, "openedAt": s.time}
+			s.lastEvent = "Part aboard. Cross the exit to bank it."
+			hooks.record_event(s, "drive-part-collected", {"part": part.id, "x": part.x, "z": part.z})
 	var exit=s.campaign.get("exit")
 	if s.campaign.bossPhase=="exit" and exit!=null and s.time>exit.openedAt:
 		exit.remaining=maxf(0,exit.remaining-90*dt)
