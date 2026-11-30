@@ -7,12 +7,12 @@ Apply the user's ASD-STE100 writing requirements.
 Use the role instructions in `D:\Projects\games\agents` for game work.
 Read `../agents/README.md` and `../agents/shared-workflow.md` before assigning work.
 Read the applicable role file before starting that task.
-For browser implementation, also read `../agents/engines/javascript.md` and `../agents/runtime-contracts.md`.
+For implementation, read `../agents/engines/godot.md` and `../agents/runtime-contracts.md`.
 Keep task records and verification reports in this project.
 The coordinator owns integration and the current scope.
 Keep technical checks separate from human playtest observations.
 
-The current jam release scope is Acts I–III of the existing browser campaign.
+The current jam release scope is Acts I–III of the Godot campaign.
 Keep Act IV and the later repair sequence hidden behind the edition gate.
 Preserve their source and saved progress for post-jam work.
 Prioritize campaign continuity, required rewards, the Act III finish, fairness, and submission preparation.
@@ -24,9 +24,10 @@ Do not use a rubric score as proof of release readiness.
 
 Keep this game separate from Lamirys and `D:\Projects\game_jam`.
 Read `DESIGN.md` before you change a rule.
-Keep flight rules in `src/simulation.js`.
-Keep upgrade rules and counter graphs in `src/upgrades.js`.
-Keep space calculations in `src/space.js`.
+Keep all game code in Godot. Use the standard Godot Web export template.
+Keep flight rules in `godot/scripts/flight_simulation.gd`.
+Keep upgrade rules and counter graphs in `godot/scripts/upgrades.gd`.
+Keep space calculations in `godot/scripts/space_core.gd`.
 Use the same distance calculation for movement and display.
 Apply the documented projectile speed gain inside fold fields.
 Player shots and enemy shots must use the same gain.
@@ -37,10 +38,10 @@ Do not replace space compression with a global time multiplier.
 Check a fold and its inverse when you change space calculations.
 Do not restore lane swaps at ordinary fold seams.
 The final boss map uses the user's explicit Klein bottle edge identifications.
-Keep edge motion in `src/klein.js` and boss combat in `src/boss.js`.
-Keep campaign sections and checkpoints in `src/campaign.js`.
+Keep edge motion in `godot/scripts/edge_core.gd` and boss combat in `godot/scripts/boss.gd`.
+Keep campaign sections and checkpoints in `godot/scripts/campaign.gd`.
 Keep Level 0 before the eight scrolling levels.
-Keep panel layout and modal behavior in `src/interface.js`.
+Keep panel layout and modal behavior in `godot/scripts/main.gd`.
 Pause play before opening Equipment, Guide, or Options.
 Keep accepted side, fold count, and stored damage visible during play.
 Keep pixel masters in `art/source/crossing.mjs` and export them with `npm run art:export`.
@@ -69,7 +70,7 @@ Apply the side filter to player and enemy operations.
 Do not add an operation path across a Position Warp jump.
 Keep stored damage as a retained consequence.
 Check both equipment orders when operations can change each other's input.
-Use `src/combat-view.js` for projection and visible combat eligibility.
+Use `godot/scripts/combat_view.gd` for projection and visible combat eligibility.
 Do not aim at or damage an unseen enemy in upgrade combat modes.
 Preserve the renderer acknowledgment and visible entry period.
 Do not erase an existing enemy shot only because its source leaves the view.

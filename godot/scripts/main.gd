@@ -51,8 +51,6 @@ var hud_clock: float = 0.0
 var last_save_signature: String = ""
 var qa: bool = false
 var splash: Control
-var bridge: Object
-var qa_callback: Variant
 var event_cursor: int = 0
 var modal: Window
 var modal_kind: String = ""
@@ -101,22 +99,11 @@ var qa_clip_active: bool = false
 var leaderboard: Array = []
 var flight_result: VBoxContainer
 var shown_result: Dictionary = {}
-var steering_probe_enabled: bool = false
-var steering_probe_callback: Variant
-var steering_probe: Dictionary = {}
 
 func _ready() -> void:
 	get_viewport().gui_embed_subwindows = true
-	qa = OS.get_cmdline_user_args().has("--qa")
-	steering_probe_enabled = OS.get_cmdline_user_args().has("--timing-probe")
-	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
-		bridge = Engine.get_singleton("JavaScriptBridge")
-		var local_host: bool = bool(bridge.eval("['127.0.0.1','localhost'].includes(location.hostname)", true))
-		qa = local_host and (qa or bool(bridge.eval("new URLSearchParams(location.search).get('qa') === '1'", true)))
-		steering_probe_enabled = local_host and bool(bridge.eval("new URLSearchParams(location.search).get('timingProbe') === '1'", true))
-		if local_host:
-			lesson_cue_mode = RouteLessonCue.mode_from(str(bridge.eval("new URLSearchParams(location.search).get('lessonCue') || ''", true)))
-	else:
+	if not OS.has_feature("web"):
+		qa = OS.get_cmdline_user_args().has("--qa")
 		for argument in OS.get_cmdline_user_args():
 			if argument.begins_with("--lesson-cue="):
 				lesson_cue_mode = RouteLessonCue.mode_from(argument.trim_prefix("--lesson-cue="))
@@ -139,7 +126,6 @@ func _ready() -> void:
 	add_child(audio)
 	audio.set_preferences(preferences)
 	show_splash()
-	_install_bridge()
 	_update_ui()
 	get_window().focus_exited.connect(_on_focus_lost)
 	if not OS.has_feature("web"):
@@ -419,10 +405,6 @@ func _input(event: InputEvent) -> void:
 			pressed.release = true
 		if not action.is_empty() and not _flight_action_held(action):
 			pressed[action] = true
-			if steering_probe.get("armed", false) and not steering_probe.has("receivedUs") and action in ["leftPressed", "rightPressed"]:
-				steering_probe.receivedUs = Time.get_ticks_usec()
-				steering_probe.direction = -1 if action == "leftPressed" else 1
-				steering_probe.startX = float(state.x)
 		held[key] = true
 	elif key == KEY_SHIFT:
 		match event.location:
@@ -486,10 +468,6 @@ func _physics_process(delta: float) -> void:
 				"firePressed": pressed.get("firePressed", false),
 			}
 			simulation.tick(state, input, STEP)
-			if steering_probe.has("receivedUs") and not steering_probe.has("acceptedUs") and int(input.horizontal) == int(steering_probe.direction) and not is_equal_approx(float(state.x), float(steering_probe.startX)):
-				steering_probe.acceptedUs = Time.get_ticks_usec()
-				steering_probe.acceptedX = float(state.x)
-				flight_view.steering_draw_probe = _steering_drawn
 			pressed.clear()
 			accumulator -= STEP
 	else:
@@ -522,7 +500,6 @@ func _process(delta: float) -> void:
 		if not qa:
 			_trim_flight_events()
 		_update_ui()
-		_publish_diagnostic()
 
 func _trim_flight_events() -> void:
 	var events: Array = state.events
@@ -868,10 +845,7 @@ func _update_tutorial_prompt(prompt: String, training: Dictionary) -> void:
 			text = "Flight held. %s. %s" % copy
 	tutorial_prompt.visible = show_prompt
 	_place_tutorial_prompt()
-	if text != tutorial_prompt_text:
-		tutorial_prompt_text = text
-		if is_instance_valid(bridge):
-			bridge.eval("window.arrowGodotAnnouncePrompt?.(" + JSON.stringify(text) + ");", true)
+	tutorial_prompt_text = text
 
 func _tutorial_prompt_shot_point() -> Variant:
 	if not tutorial_prompt.visible or not last_tutorial_hold_prompt in ["dodge-left", "dodge-right", "unfold"]:
@@ -1603,68 +1577,6 @@ func _collect_ui(node: Node, result: Array) -> void:
 		result.append(item)
 	for child in node.get_children():
 		_collect_ui(child, result)
-
-func _install_bridge() -> void:
-	if not is_instance_valid(bridge):
-		return
-	bridge.eval("window.arrowGodot = Object.freeze({read: function(){window.__arrowGodotReadRequested=true; return JSON.parse(JSON.stringify(window.arrowGodotState || {}));}});", true)
-	if steering_probe_enabled:
-		steering_probe_callback = bridge.create_callback(_arm_steering_probe)
-		bridge.get_interface("window").__armArrowSteeringProbe = steering_probe_callback
-		bridge.eval("window.arrowSteeringProbe = Object.freeze({arm: function(){window.__armArrowSteeringProbe();}, read: function(){return window.__arrowSteeringResult || null;}});", true)
-	if qa:
-		qa_callback = bridge.create_callback(_qa_command)
-		bridge.get_interface("window")["__arrowGodotCommand"] = qa_callback
-		bridge.eval("window.arrowGodotTest = Object.freeze({chapter: function(index){window.__arrowGodotCommand(JSON.stringify({action:'chapter',index:index}));}, advance:function(seconds,input){window.__arrowGodotCommand(JSON.stringify({action:'advance',seconds:seconds,input:input||{}}));}, skipSplash:function(){window.__arrowGodotCommand(JSON.stringify({action:'skip-splash'}));}, clipFixture:function(enabled,inside,edge){window.__arrowGodotCommand(JSON.stringify({action:'clip-fixture',enabled:!!enabled,inside:!!inside,edge:!!edge}));}, consequenceFixture:function(kind,reduced){window.__arrowGodotCommand(JSON.stringify({action:'consequence-fixture',kind:kind,reduced:!!reduced}));}});", true)
-	_publish_diagnostic(true)
-
-func _arm_steering_probe(_arguments: Array = []) -> void:
-	if not steering_probe_enabled:
-		return
-	steering_probe = {"armed": true}
-	flight_view.steering_draw_probe = Callable()
-	if is_instance_valid(bridge):
-		bridge.eval("window.__arrowSteeringResult = null;", true)
-
-func _steering_drawn() -> void:
-	steering_probe.drawnUs = Time.get_ticks_usec()
-	steering_probe.drawnX = float(state.x)
-	steering_probe.armed = false
-	if is_instance_valid(bridge):
-		bridge.eval("window.__arrowSteeringResult = " + JSON.stringify(steering_probe) + ";", true)
-
-func _publish_diagnostic(force: bool = false) -> void:
-	if is_instance_valid(bridge):
-		if not force and not qa and not bool(bridge.eval("window.__arrowGodotReadRequested === true", true)):
-			return
-		bridge.eval("window.__arrowGodotReadRequested = false;", true)
-		bridge.eval("window.arrowGodotState = " + JSON.stringify(diagnostic()) + ";", true)
-
-func _qa_command(arguments: Array) -> void:
-	if not qa or arguments.is_empty():
-		return
-	var command: Variant = JSON.parse_string(str(arguments[0]))
-	if not command is Dictionary:
-		return
-	match str(command.get("action", "")):
-		"skip-splash":
-			if is_instance_valid(splash):
-				splash.finish()
-		"chapter":
-			qa_clip_active = false
-			simulation.enter_chapter(state, clampi(int(command.get("index", -1)), -1, 26))
-			state.phase = "running"
-			flight_view.reset_motion()
-		"advance":
-			for step in range(mini(120 * 120, maxi(0, roundi(float(command.get("seconds", 0)) / STEP)))):
-				flight_view.acknowledge_visible()
-				simulation.tick(state, command.get("input", {}), STEP)
-		"clip-fixture":
-			_qa_clip_fixture(bool(command.get("enabled", false)), bool(command.get("inside", false)), bool(command.get("edge", false)))
-		"consequence-fixture":
-			_qa_consequence_fixture(str(command.get("kind", "live")), bool(command.get("reduced", false)))
-	_update_ui()
-	_publish_diagnostic(true)
 
 func _qa_clip_fixture(enabled: bool, inside: bool = false, edge: bool = false) -> void:
 	if not qa:

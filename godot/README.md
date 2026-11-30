@@ -22,6 +22,18 @@ Open Leaderboard in the toolbar to view the ten best campaign records saved by t
 A retry can improve its campaign record.
 Practice, imported checkpoints, and partial Act III replays show a score without a rank.
 
+## Progress
+
+Godot saves progress in `user://`.
+The Web export uses IndexedDB for this directory.
+If progress is only in the old browser mirror, open the earlier build at its original address.
+In Options, select **Export progress JSON**.
+In the current build, select **Import progress JSON**.
+A browser reload can interrupt a pending checkpoint write.
+
+The old Web loader's screen-reader tutorial announcements are absent in this export.
+The game still displays the tutorial prompts.
+
 ## Export and test
 
 Install the Godot 4.7.2 export templates before export.

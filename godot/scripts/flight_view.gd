@@ -43,7 +43,6 @@ var travel_gain: float = 1.0
 var visual_events: Array = []
 var _font: Font = ThemeDB.fallback_font
 var arena_clip: Control
-var steering_draw_probe: Callable
 var world_canvas: Control
 var _paint: CanvasItem
 var _layout_size := Vector2(-1.0, -1.0)
@@ -829,10 +828,6 @@ func _draw_player() -> void:
 	if time - last_hit >= 0 and time - last_hit < 0.5:
 		var age: float = time - last_hit
 		_paint.draw_arc(p, (24.0 + age * 75.0 if motion_enabled() else 30.0) * scale, 0, TAU, 48, Color(ORANGE, 1.0 - age / 0.5), 1.8, true)
-	if steering_draw_probe.is_valid():
-		var report := steering_draw_probe
-		steering_draw_probe = Callable()
-		report.call()
 
 func _draw_debts() -> void:
 	var groups: Dictionary = {}

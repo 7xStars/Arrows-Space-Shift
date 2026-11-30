@@ -3,7 +3,7 @@ config_version=5
 [application]
 config/name="Arrow Space Shift"
 config/description="Recover the repair parts through folded space."
-config/version="0.26.1-godot-route-pressure.1-ui.10"
+config/version="0.26.1-godot-readiness.4"
 config/icon="res://assets/branding/mark.svg"
 run/main_scene="res://scenes/main.tscn"
 config/use_custom_user_dir=true

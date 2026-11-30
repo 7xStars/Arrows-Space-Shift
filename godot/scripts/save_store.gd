@@ -11,33 +11,12 @@ static func _parse(text: String):
 	var parser: JSON = JSON.new()
 	return parser.data if parser.parse(text) == OK else null
 
-static func _disk_payload() -> Dictionary:
+static func _retained_payload() -> Dictionary:
 	for path in [SAVE_PATH, SAVE_PATH + ".bak"]:
 		if not FileAccess.file_exists(path): continue
 		var checked: Dictionary = _validate_payload(_parse(FileAccess.get_file_as_string(path)))
 		if checked.get("ok", false): return checked.payload
 	return {}
-
-static func _browser_window() -> Variant:
-	if OS.has_feature("web") and Engine.has_singleton("JavaScriptBridge"):
-		return Engine.get_singleton("JavaScriptBridge").get_interface("window")
-	return null
-
-static func _browser_payload(window: Variant) -> Dictionary:
-	if window == null or window.arrowGodotReadProgress == null:
-		return {}
-	var text: Variant = window.arrowGodotReadProgress()
-	if text is String:
-		var checked := _validate_payload(_parse(text))
-		if checked.get("ok", false) and int(checked.payload.get("saveRevision", 0)) > 0 \
-				and not _transition_requires_part(checked.payload.checkpoint, checked.payload.profile):
-			return checked.payload
-	return {}
-
-static func _retained_payload() -> Dictionary:
-	var disk := _disk_payload()
-	var browser := _browser_payload(_browser_window())
-	return browser if int(browser.get("saveRevision", 0)) > int(disk.get("saveRevision", 0)) else disk
 
 static func _qa() -> bool:
 	return OS.get_cmdline_user_args().has("--qa")
@@ -128,22 +107,21 @@ static func _payload(state: Dictionary, prefs: Dictionary) -> Dictionary:
 
 static func _write(payload: Dictionary) -> bool:
 	if _qa(): return false
-	var window = _browser_window()
-	var browser := _browser_payload(window)
+	var web := OS.has_feature("web")
+	if web and not OS.is_userfs_persistent(): return false
 	if FileAccess.file_exists(SAVE_PATH):
 		var previous: Dictionary = _validate_payload(_parse(FileAccess.get_file_as_string(SAVE_PATH)))
 		if not previous.get("ok", false):
 			var backup_bytes := FileAccess.get_file_as_string(SAVE_PATH + ".bak") if FileAccess.file_exists(SAVE_PATH + ".bak") else ""
 			var valid_backup: bool = _validate_payload(_parse(backup_bytes)).get("ok", false)
-			if not valid_backup and browser.is_empty(): return false
+			if not valid_backup: return false
 			var destination: String = ProjectSettings.globalize_path(SAVE_PATH)
 			var quarantine: String = destination + ".rejected-%s-%s" % [Time.get_unix_time_from_system(), randi()]
 			if DirAccess.rename_absolute(destination, quarantine) != OK: return false
-			if valid_backup:
-				if DirAccess.copy_absolute(destination + ".bak", destination) != OK: return false
-				if FileAccess.get_file_as_string(SAVE_PATH) != backup_bytes: return false
-	if window != null:
-		var previous_revision := maxi(int(_disk_payload().get("saveRevision", 0)), int(browser.get("saveRevision", 0)))
+			if DirAccess.copy_absolute(destination + ".bak", destination) != OK: return false
+			if FileAccess.get_file_as_string(SAVE_PATH) != backup_bytes: return false
+	if web:
+		var previous_revision := int(_retained_payload().get("saveRevision", 0))
 		payload.saveRevision = maxi(previous_revision + 1, int(Time.get_unix_time_from_system() * 1000.0))
 	var text: String = JSON.stringify(payload, "\t")
 	var temporary: String = SAVE_PATH + ".tmp"
@@ -163,11 +141,7 @@ static func _write(payload: Dictionary) -> bool:
 		if DirAccess.rename_absolute(destination, backup) != OK: return false
 	var error: Error = DirAccess.rename_absolute(ProjectSettings.globalize_path(temporary), destination)
 	if error != OK and FileAccess.file_exists(SAVE_PATH + ".bak"): DirAccess.rename_absolute(backup, destination)
-	if error != OK:
-		return false
-	if window != null and window.arrowGodotWriteProgress != null:
-		return window.arrowGodotWriteProgress(text) == true or OS.is_userfs_persistent()
-	return true
+	return error == OK
 
 static func _validate_payload(payload) -> Dictionary:
 	if not payload is Dictionary or payload.get("game") != "Arrow Space Shift" or not payload.get("profile") is Dictionary: return {"ok": false, "error": "Not an Arrow Space Shift progress export."}
@@ -243,17 +217,10 @@ static func save_game(state: Dictionary, prefs: Dictionary, scores: Variant = nu
 
 static func clear_checkpoint() -> void:
 	if _qa(): return
-	if OS.has_feature("web"):
-		var retained := _retained_payload()
-		if not retained.is_empty():
-			retained.checkpoint = null
-			_write(retained)
-		return
-	if not FileAccess.file_exists(SAVE_PATH): return
-	var checked: Dictionary = _validate_payload(_parse(FileAccess.get_file_as_string(SAVE_PATH)))
-	if checked.get("ok", false):
-		checked.payload.checkpoint = null
-		_write(checked.payload)
+	var retained := _retained_payload()
+	if not retained.is_empty():
+		retained.checkpoint = null
+		_write(retained)
 
 static func import_progress(text: String, scores: Variant = null) -> Dictionary:
 	var raw = _parse(text)

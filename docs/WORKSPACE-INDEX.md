@@ -6,15 +6,11 @@ Keep this game separate from Lamirys and `D:\Projects\game_jam`.
 
 ## Active project
 
-The root source comes from `Arrow-Space-Shift-v0.24.1-SOURCE.zip` in Downloads.
-The local development version is `0.24.2-dev.1`.
-The root `index.html` starts the main game.
-The root `hyperbolic-act.html` starts the separate Act IV page.
-The root `hyperbolic-lab.html` contains the geometry research view.
+Open [the Godot project](../godot/project.godot) for game development.
+Use [the Godot guide](../godot/README.md) for Windows and Web exports.
+Use [the previous revision](https://github.com/7xStars/Arrows-Space-Shift/tree/2bc8e9cf512fb7e05481f15ec3db7f26e23b167e) to inspect the earlier browser game.
 
-Use the root source for new work.
-Use the imported and archived copies to compare earlier behavior.
-Do not copy an older package over the active source without a comparison.
+## Import history
 
 ## Imported Downloads
 

@@ -1,17 +1,8 @@
 {
-  "name": "arrow-space-shift",
-  "version": "0.25.1-dev.8",
+  "name": "arrow-space-shift-art-tools",
   "private": true,
   "type": "module",
   "scripts": {
-    "syntax": "node tools/check-syntax.mjs",
-    "test": "node --test tests/*.test.mjs",
-    "check": "npm run syntax && npm test",
-    "start": "node tools/local-server.mjs --open",
-    "serve": "node tools/local-server.mjs",
-    "art:export": "node tools/export-pixel-assets.mjs",
-    "package:release": "python tools/package-release.py",
-    "package:study": "python tools/package-stc-study.py",
-    "package:music": "python tools/package-act-library.py"
+    "art:export": "node tools/export-pixel-assets.mjs"
   }
 }
